@@ -1,0 +1,27 @@
+name: homelab-monitoring
+
+services:
+  node-exporter:
+    # v1.13.1, pinned to the digest from the school VM.
+    image: quay.io/prometheus/node-exporter@sha256:011e2d12c5bff759b90804bda642664775d7b4b127bf5148539bb82d3f590bb7
+    restart: unless-stopped
+    # Docker's host is the Debian guest. Share its interfaces, processes and hostname.
+    network_mode: host
+    pid: host
+    uts: host
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - "/:/host:ro,rslave"
+    command:
+      - --web.listen-address=127.0.0.1:9100
+      - --path.rootfs=/host
+      - --collector.disable-defaults
+      - --collector.uname
+      - --collector.cpu
+      - --collector.meminfo
+      - --collector.filesystem
+      - --collector.netdev
+      - --no-collector.netdev.netlink

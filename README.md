@@ -1,10 +1,27 @@
 # HomelabV1
 
-HomelabV1 builds a Debian 13 VM from a regular Fedora user account. Cloud-init sets up SSH access, Ansible deploys Nginx, and a test inside the guest connects two isolated Linux network namespaces through WireGuard.
+HomelabV1 builds a Debian 13 VM from a regular Fedora user account. Cloud-init sets up SSH access. Ansible configures Nginx and Docker, then starts Node Exporter through Docker Compose. A separate WireGuard test connects two isolated network namespaces inside Debian.
 
-## Verified on Fedora 44
+## Verified on Fedora 44 · 31 December 2026
 
 The lab ran on an x86-64 workstation with KVM, QEMU 10.2.2 and libvirt 12.0.0 using `qemu:///session`. The Debian guest used 2 vCPUs, 2 GiB of RAM and a 20 GiB sparse disk.
+
+### Node Exporter 1.13.1
+
+The first deployment added Node Exporter to the running VM. Repeating the same playbook immediately confirmed that Ansible could leave the working service in place.
+
+| Test | Observed result |
+| --- | --- |
+| First `make deploy` with Node Exporter | `ok=17 changed=4 unreachable=0 failed=0` |
+| Immediate repeat | `ok=17 changed=0 unreachable=0 failed=0` |
+| Guest metrics | Both runs matched `homelab-v1`, 2 CPUs, 1.93 GiB of RAM and 19.49 GiB of root filesystem capacity. Both RX and TX counters were present for `enp0s16`. |
+| Listener in Debian | The only listener on TCP port 9100 was `127.0.0.1:9100`. |
+| Nginx from Fedora | Deployment and `make check` returned HTTP 200 with `homelab-v1 ok` from `/healthz`. |
+| `make vpn-test` | WireGuard completed a handshake inside Debian. All three pings returned with 0% packet loss. |
+
+The [verification script](ansible/check_metrics.py) queried the exporter directly from Debian. The next monitoring step is to have Prometheus collect these metrics and verify the target is up.
+
+### Original Nginx deployment
 
 | Check | Observed result |
 | --- | --- |
@@ -15,6 +32,18 @@ The lab ran on an x86-64 workstation with KVM, QEMU 10.2.2 and libvirt 12.0.0 us
 | `make vpn-test` | WireGuard handshake succeeded and all 3 pings returned with 0% packet loss |
 
 On the second run, the Nginx configuration already matched the playbook, so Ansible skipped the reload handler. That accounts for the difference in task counts.
+
+### Docker installation before monitoring
+
+After adding Docker to the running VM, the first `make deploy` reported
+`ok=11 changed=1 failed=0`.
+The repeat reported `ok=11 changed=0 failed=0`. Nginx returned HTTP 200 and
+the WireGuard handshake and all three pings succeeded.
+
+Debian reported Docker Engine 26.1.5+dfsg1 and Compose 2.26.1-4. With zero
+containers, the guest had 1.6 GiB of memory available, 18 GiB of free disk
+space and no swap. Docker and containerd accounted for 42.2 MiB together.
+The one-shot image test printed Node Exporter 1.13.1 for linux/amd64.
 
 ## Architecture
 
@@ -30,6 +59,7 @@ flowchart TD
     ssh -->|"Guest port 22"| setup
     http -->|"Guest port 80"| web
     setup -->|"Configure and verify"| web
+    setup -->|"Docker Compose"| exporter["Node Exporter · Debian loopback 9100"]
 ```
 
 ## Run on Fedora
@@ -67,6 +97,38 @@ A successful run ends with `PASS  http://127.0.0.1:8081/healthz  HTTP 200  homel
 - [First boot](vm/user-data) uses cloud-init to create the guest account with a new lab-specific SSH key. Password login is disabled. The key grants administrative access inside this VM.
 - [Provisioning](ansible/site.yml) runs Ansible inside Debian over the SSH session. Only the guest needs elevated privileges. The playbook validates Nginx, enables it at boot and checks the response locally.
 - [WireGuard exercise](vm/vpn-test.sh) puts each peer in its own network namespace. A virtual Ethernet pair carries the UDP packets. The test removes its keys and namespaces on exit. Internet access to a home VPN is a separate milestone.
+
+## Debian guest metrics
+
+On Fedora, run `make deploy` on a running VM, or `make up` for a fresh VM.
+Debian needs access to Quay on the first image pull. The launcher transfers
+the [Compose file](ansible/compose.yaml) and [metrics check](ansible/check_metrics.py)
+alongside the playbook. Ansible validates the Compose file, installs both files
+under `/opt/homelab-monitoring` and runs Compose from that directory.
+
+Docker runs inside Debian. Node Exporter shares the guest's network, PID and
+UTS namespaces and reads the guest filesystem through a read-only mount at
+`/host`. It runs as a non-root user with all capabilities dropped. Only the
+CPU, memory, filesystem, network and host identity collectors are enabled.
+The listener is restricted to Debian's `127.0.0.1:9100`. There is no port
+forward to Fedora. Prometheus will need access to this same guest loopback.
+
+The playbook checks the listener, hostname, CPU IDs, memory total, root
+filesystem capacity and both traffic counters for the default IPv4 interface.
+Look for a line beginning with `PASS  homelab-v1`. To repeat the check without
+redeploying, run `make ssh` on Fedora and then run these commands inside Debian.
+
+```sh
+cd /opt/homelab-monitoring
+sudo docker compose ps
+python3 check_metrics.py
+sudo docker compose stats --no-stream
+```
+
+If the check fails, inspect `sudo docker compose logs --tail 40 node-exporter`
+from that directory. Edit the tracked files in the Fedora checkout and redeploy.
+Repeat `make deploy` to check for `changed=0`, then run `make check` and
+`make vpn-test` on Fedora. Include both new files when committing the changes.
 
 ## Rebuild on a second computer
 

@@ -16,17 +16,33 @@
         that: guest_marker.stat.isreg | default(false)
         fail_msg: Run make up on the Fedora host to provision a lab VM.
 
-    - name: Install the web server and network lab tools
+    - name: Install Nginx, network tools and Docker
       ansible.builtin.apt:
         name:
           - nginx
           - iproute2
           - iputils-ping
           - wireguard-tools
+          - docker.io
+          - docker-cli
+          - docker-compose
         state: present
         cache_valid_time: 3600
         lock_timeout: 120
 
+    - name: Start Docker now and after reboot
+      ansible.builtin.systemd_service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Verify that the Docker daemon responds
+      ansible.builtin.command: docker version
+      changed_when: false
+
+    - name: Verify the Docker Compose plugin
+      ansible.builtin.command: docker compose version
+      changed_when: false
     - name: Install the lab HTTP site
       ansible.builtin.copy:
         src: nginx.site
@@ -66,6 +82,58 @@
       retries: 5
       delay: 1
       until: health is succeeded
+
+    - name: Create the monitoring directory
+      ansible.builtin.file:
+        path: /opt/homelab-monitoring
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Validate the Compose file before installing it
+      ansible.builtin.copy:
+        src: compose.yaml
+        dest: /opt/homelab-monitoring/compose.yaml
+        owner: root
+        group: root
+        mode: '0644'
+        validate: /usr/bin/docker compose -p homelab-monitoring -f %s config --quiet
+
+    - name: Install the guest metrics check
+      ansible.builtin.copy:
+        src: check_metrics.py
+        dest: /opt/homelab-monitoring/check_metrics.py
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Start or update Node Exporter and detect container changes
+      ansible.builtin.shell: |
+        set -eu
+        before=$(docker compose ps --quiet --status running)
+        docker compose up --detach --wait --wait-timeout 30 node-exporter
+        after=$(docker compose ps --quiet --status running)
+        test -n "$after"
+        if [ "$before" != "$after" ]; then
+          echo "Running containers changed"
+        fi
+      args:
+        chdir: /opt/homelab-monitoring
+      register: monitoring_up
+      changed_when: "'Running containers changed' in monitoring_up.stdout_lines"
+
+    - name: Compare live Node Exporter metrics with Debian
+      ansible.builtin.command: /usr/bin/python3 /opt/homelab-monitoring/check_metrics.py
+      register: metrics
+      changed_when: false
+      retries: 5
+      delay: 2
+      until: metrics is succeeded
+
+    - name: Show the verified guest measurements
+      ansible.builtin.debug:
+        msg: "{{ metrics.stdout }}"
 
   handlers:
     - name: Reload Nginx
