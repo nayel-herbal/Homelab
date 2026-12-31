@@ -1,0 +1,23 @@
+# Generated machine state and local overrides
+*.qcow2*
+*.iso
+*.img
+*.raw
+*.log
+*.retry
+.env*
+.venv/
+__pycache__/
+.local/
+inventory.local*
+known_hosts*
+id_ed25519*
+id_rsa*
+*.pem
+*.key
+*.pub
+*.conf
+*.tar*
+*.zip
+*.bak
+*.swp

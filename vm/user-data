@@ -1,0 +1,16 @@
+#cloud-config
+hostname: homelab-v1
+manage_etc_hosts: true
+disable_root: true
+ssh_pwauth: false
+users:
+  - name: lab
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+      - $public_key
+write_files:
+  - path: /etc/homelab-v1
+    permissions: '0644'
+    content: "$instance_id"
