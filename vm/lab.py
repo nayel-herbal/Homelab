@@ -207,7 +207,8 @@ def wait_for_ssh():
 def deploy():
     wait_for_ssh()
     print("Running Ansible inside Debian...", flush=True)
-    files = ("site.yml", "nginx.site", "compose.yaml", "check_metrics.py")
+    files = ("site.yml", "nginx.site", "compose.yaml", "prometheus/prometheus.yml",
+             "check_metrics.py", "check_prometheus.py")
     payload = subprocess.check_output(["tar", "-C", PROJECT / "ansible", "-cf", "-", *files])
     command = """set -eu
     cloud-init status --wait

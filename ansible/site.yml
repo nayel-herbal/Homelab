@@ -43,6 +43,7 @@
     - name: Verify the Docker Compose plugin
       ansible.builtin.command: docker compose version
       changed_when: false
+
     - name: Install the lab HTTP site
       ansible.builtin.copy:
         src: nginx.site
@@ -83,13 +84,16 @@
       delay: 1
       until: health is succeeded
 
-    - name: Create the monitoring directory
+    - name: Create the monitoring and Prometheus configuration directories
       ansible.builtin.file:
-        path: /opt/homelab-monitoring
+        path: "{{ item }}"
         state: directory
         owner: root
         group: root
         mode: '0755'
+      loop:
+        - /opt/homelab-monitoring
+        - /opt/homelab-monitoring/prometheus
 
     - name: Validate the Compose file before installing it
       ansible.builtin.copy:
@@ -100,22 +104,45 @@
         mode: '0644'
         validate: /usr/bin/docker compose -p homelab-monitoring -f %s config --quiet
 
-    - name: Install the guest metrics check
+    - name: Get the pinned Prometheus image for its matching promtool
+      ansible.builtin.command: docker compose config --images prometheus
+      args:
+        chdir: /opt/homelab-monitoring
+      register: prometheus_image
+      changed_when: false
+
+    - name: Validate the Prometheus configuration before installing it
       ansible.builtin.copy:
-        src: check_metrics.py
-        dest: /opt/homelab-monitoring/check_metrics.py
+        src: prometheus/prometheus.yml
+        dest: /opt/homelab-monitoring/prometheus/prometheus.yml
         owner: root
         group: root
         mode: '0644'
+        validate: >-
+          /usr/bin/docker run --rm --network none --read-only --cap-drop=ALL
+          --security-opt no-new-privileges=true --entrypoint /bin/promtool
+          --mount type=bind,src=%s,dst=/etc/prometheus/prometheus.yml,readonly
+          {{ prometheus_image.stdout }} check config /etc/prometheus/prometheus.yml
 
-    - name: Start or update Node Exporter and detect container changes
+    - name: Install the guest monitoring checks
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "/opt/homelab-monitoring/{{ item }}"
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - check_metrics.py
+        - check_prometheus.py
+
+    - name: Start or update Node Exporter and Prometheus
       ansible.builtin.shell: |
         set -eu
         before=$(docker compose ps --quiet --status running)
-        docker compose up --detach --wait --wait-timeout 30 node-exporter
+        docker compose up --detach --wait --wait-timeout 30 node-exporter prometheus
         after=$(docker compose ps --quiet --status running)
         test -n "$after"
-        if [ "$before" != "$after" ]; then
+        if [ "$(echo "$before" | sort)" != "$(echo "$after" | sort)" ]; then
           echo "Running containers changed"
         fi
       args:
@@ -134,6 +161,18 @@
     - name: Show the verified guest measurements
       ansible.builtin.debug:
         msg: "{{ metrics.stdout }}"
+
+    - name: Wait for Prometheus to collect the Debian guest metrics
+      ansible.builtin.command: /usr/bin/python3 /opt/homelab-monitoring/check_prometheus.py
+      register: collected
+      changed_when: false
+      retries: 20
+      delay: 3
+      until: collected is succeeded
+
+    - name: Show the verified Prometheus target
+      ansible.builtin.debug:
+        msg: "{{ collected.stdout }}"
 
   handlers:
     - name: Reload Nginx

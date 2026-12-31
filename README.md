@@ -1,6 +1,6 @@
 # HomelabV1
 
-HomelabV1 builds a Debian 13 VM from a regular Fedora user account. Cloud-init sets up SSH access. Ansible configures Nginx and Docker, then starts Node Exporter through Docker Compose. A separate WireGuard test connects two isolated network namespaces inside Debian.
+HomelabV1 builds a Debian 13 VM from a regular Fedora user account. Cloud-init sets up SSH access. Ansible configures Nginx and Docker, then starts Node Exporter and Prometheus through Docker Compose. A separate WireGuard test connects two isolated network namespaces inside Debian.
 
 ## Verified on Fedora 44 · 31 December 2026
 
@@ -19,7 +19,45 @@ The first deployment added Node Exporter to the running VM. Repeating the same p
 | Nginx from Fedora | Deployment and `make check` returned HTTP 200 with `homelab-v1 ok` from `/healthz`. |
 | `make vpn-test` | WireGuard completed a handshake inside Debian. All three pings returned with 0% packet loss. |
 
-The [verification script](ansible/check_metrics.py) queried the exporter directly from Debian. The next monitoring step is to have Prometheus collect these metrics and verify the target is up.
+The [verification script](ansible/check_metrics.py) queried the exporter directly from Debian. After 13 minutes, a single Compose snapshot showed 7.445 MiB of memory in use by Node Exporter. The VM had 1.6 GiB of memory available, 18 GiB of disk space free and no swap.
+
+### Prometheus deployment
+
+Prometheus 3.13.7 runs alongside Node Exporter through Docker Compose.
+Both container images are pinned by digest.
+
+| Verification | Observed result |
+| --- | --- |
+| Ansible redeployment | 21 tasks, 0 changes, 0 failures |
+| Prometheus API | `127.0.0.1:9090` |
+| Node Exporter target | `127.0.0.1:9100`, `up=1` |
+| Scrape interval | 30 seconds |
+| Collected metrics | CPU, memory, root filesystem and network RX/TX |
+| Persistent storage | Named Docker volume mounted at `/prometheus` |
+| Restart test | All four historical samples retained with identical timestamps |
+
+### Resource consumption
+
+Measurements taken six minutes after startup with both monitoring
+services running inside the Debian VM.
+
+| Resource | Observed value |
+| --- | ---: |
+| Prometheus memory | 104.1 MiB |
+| Node Exporter memory | 26.04 MiB |
+| Prometheus CPU | 0.14% |
+| Available guest memory | 1.5 GiB |
+| Available disk space | 17 GiB |
+
+These measurements represent a single snapshot under light load.
+
+### Data persistence
+
+A PromQL query retrieved two minutes of historical memory measurements
+at a fixed evaluation timestamp. After restarting the Prometheus
+container, repeating the same query returned identical values and
+timestamps. Persistence across container recreation and backup
+restoration remains to be tested.
 
 ### Original Nginx deployment
 
@@ -60,6 +98,9 @@ flowchart TD
     http -->|"Guest port 80"| web
     setup -->|"Configure and verify"| web
     setup -->|"Docker Compose"| exporter["Node Exporter · Debian loopback 9100"]
+    setup -->|"Docker Compose"| prom["Prometheus · Debian loopback 9090"]
+    prom -->|"GET /metrics every 30s"| exporter
+    prom -->|"Time series"| data["Docker volume · prometheus-data"]
 ```
 
 ## Run on Fedora
@@ -101,34 +142,49 @@ A successful run ends with `PASS  http://127.0.0.1:8081/healthz  HTTP 200  homel
 ## Debian guest metrics
 
 On Fedora, run `make deploy` on a running VM, or `make up` for a fresh VM.
-Debian needs access to Quay on the first image pull. The launcher transfers
-the [Compose file](ansible/compose.yaml) and [metrics check](ansible/check_metrics.py)
-alongside the playbook. Ansible validates the Compose file, installs both files
-under `/opt/homelab-monitoring` and runs Compose from that directory.
+Debian needs access to Quay on the first image pull. Ansible installs the
+[Compose file](ansible/compose.yaml), [Prometheus configuration](ansible/prometheus/prometheus.yml)
+and both checks under `/opt/homelab-monitoring`. It validates changes with
+`docker compose config` and the pinned image's `promtool check config` before
+installing each configuration file.
 
 Docker runs inside Debian. Node Exporter shares the guest's network, PID and
 UTS namespaces and reads the guest filesystem through a read-only mount at
 `/host`. It runs as a non-root user with all capabilities dropped. Only the
 CPU, memory, filesystem, network and host identity collectors are enabled.
-The listener is restricted to Debian's `127.0.0.1:9100`. There is no port
-forward to Fedora. Prometheus will need access to this same guest loopback.
+Node Exporter listens on Debian's `127.0.0.1:9100`. Prometheus shares the
+guest network so it can scrape that address every 30 seconds. Its own API
+listens on `127.0.0.1:9090` in Debian. Neither port is forwarded to Fedora.
+
+Prometheus watches the read-only configuration directory for changes. It
+writes time series to the `prometheus-data` volume in the VM. The volume
+survives container replacement. Retention uses the first threshold reached,
+7 days or 1 GiB. Allow extra space for recent data and the write-ahead log.
+Back up the data separately if you need it after rebuilding the VM.
 
 The playbook checks the listener, hostname, CPU IDs, memory total, root
 filesystem capacity and both traffic counters for the default IPv4 interface.
-Look for a line beginning with `PASS  homelab-v1`. To repeat the check without
-redeploying, run `make ssh` on Fedora and then run these commands inside Debian.
+Look for `PASS  homelab-v1`. The [Prometheus check](ansible/check_prometheus.py)
+then checks readiness, the active target and recent samples through PromQL.
+Ansible retries while waiting for the first scrape. Look for `node-exporter UP`
+and `up=1`. To repeat both checks, run `make ssh` on Fedora and then run
+these commands inside Debian.
 
 ```sh
 cd /opt/homelab-monitoring
 sudo docker compose ps
 python3 check_metrics.py
+python3 check_prometheus.py
 sudo docker compose stats --no-stream
+free -h
+df -h /
 ```
 
-If the check fails, inspect `sudo docker compose logs --tail 40 node-exporter`
-from that directory. Edit the tracked files in the Fedora checkout and redeploy.
-Repeat `make deploy` to check for `changed=0`, then run `make check` and
-`make vpn-test` on Fedora. Include both new files when committing the changes.
+If the first check fails, inspect `sudo docker compose logs --tail 40 node-exporter`.
+If only the second fails, inspect `sudo docker compose logs --tail 40 prometheus`
+and the target address in `prometheus/prometheus.yml`. Edit the tracked files
+in the Fedora checkout and redeploy. Repeat `make deploy` to check for
+`changed=0`, then run `make check` and `make vpn-test` on Fedora.
 
 ## Rebuild on a second computer
 

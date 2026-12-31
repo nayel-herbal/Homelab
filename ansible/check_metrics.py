@@ -37,15 +37,23 @@ def verify(text, hostname, cpus, ram, disk, interface):
           f"root={disk / 2**30:.2f} GiB  NIC={interface} RX/TX  127.0.0.1:9100")
 
 
-def main():
-    listeners = subprocess.check_output(["ss", "-Hlnt", "sport = :9100"], text=True)
-    if [line.split()[3] for line in listeners.splitlines()] != ["127.0.0.1:9100"]:
-        raise SystemExit(f"Expected only 127.0.0.1:9100, found {listeners.strip()!r}")
+def check_listener(port):
+    listeners = subprocess.check_output(["ss", "-Hlnt", f"sport = :{port}"], text=True)
+    if [line.split()[3] for line in listeners.splitlines()] != [f"127.0.0.1:{port}"]:
+        raise SystemExit(f"Expected only 127.0.0.1:{port}, found {listeners.strip()!r}")
 
+
+def default_interface():
     routes = json.loads(subprocess.check_output(["ip", "-j", "-4", "route", "show", "default"]))
     nic = next((route["dev"] for route in routes if route.get("dev") not in (None, "lo")), None)
     if not nic:
         raise SystemExit("No default IPv4 interface in the Debian guest")
+    return nic
+
+
+def main():
+    check_listener(9100)
+    nic = default_interface()
     cpus = set(re.findall(r"^cpu(\d+)\s", Path("/proc/stat").read_text(), re.MULTILINE))
     mem = Path("/proc/meminfo").read_text()
     ram = int(re.search(r"^MemTotal:\s+(\d+)", mem, re.MULTILINE).group(1)) * 1024
