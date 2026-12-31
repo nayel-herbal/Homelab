@@ -42,6 +42,7 @@ def main():
     required = {
         "up": {},
         "node_uname_info": {"nodename": socket.gethostname()},
+        "node_boot_time_seconds": {},
         "node_cpu_seconds_total": {"mode": "idle"},
         "node_memory_MemTotal_bytes": {},
         "node_filesystem_size_bytes": {"mountpoint": "/"},

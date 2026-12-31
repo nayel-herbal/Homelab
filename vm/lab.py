@@ -208,7 +208,9 @@ def deploy():
     wait_for_ssh()
     print("Running Ansible inside Debian...", flush=True)
     files = ("site.yml", "nginx.site", "compose.yaml", "prometheus/prometheus.yml",
-             "check_metrics.py", "check_prometheus.py")
+             "check_metrics.py", "check_prometheus.py", "check_grafana.py",
+             "grafana/datasources/prometheus.yaml", "grafana/dashboards/provider.yaml",
+             "grafana/panels/homelab.json")
     payload = subprocess.check_output(["tar", "-C", PROJECT / "ansible", "-cf", "-", *files])
     command = """set -eu
     cloud-init status --wait
@@ -256,7 +258,8 @@ def provision(action):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["doctor", "up", "deploy", "check", "vpn-test", "ssh", "stop"])
+    parser.add_argument("command", choices=["doctor", "up", "deploy", "check", "vpn-test",
+                                             "ssh", "grafana", "stop"])
     action = parser.parse_args().command
     if STATE.is_relative_to(PROJECT) or PROJECT.is_relative_to(STATE):
         raise SystemExit("Keep the checkout and VM storage in separate directories.")
@@ -273,6 +276,15 @@ def main():
         raise SystemExit("The lab is stopped. Run make up.")
     if action == "ssh":
         subprocess.run(ssh_command(), check=True)
+    elif action == "grafana":
+        check_storage_permissions()
+        wait_for_ssh()
+        command = ssh_command()
+        command[-1:-1] = ["-o", "ExitOnForwardFailure=yes",
+                          "-L", "127.0.0.1:3001:127.0.0.1:3000"]
+        print("Once connected, open http://127.0.0.1:3001/d/homelab-v1/guest in Fedora.")
+        print("Keep this shell open. Type exit to close the tunnel.", flush=True)
+        subprocess.run(command, check=True)
     elif action == "check":
         check()
     elif action == "vpn-test":

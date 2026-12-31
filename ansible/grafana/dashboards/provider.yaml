@@ -1,0 +1,9 @@
+apiVersion: 1
+providers:
+  - name: Homelab
+    type: file
+    folder: Homelab
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/panels

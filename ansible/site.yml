@@ -84,7 +84,7 @@
       delay: 1
       until: health is succeeded
 
-    - name: Create the monitoring and Prometheus configuration directories
+    - name: Create the monitoring configuration directories
       ansible.builtin.file:
         path: "{{ item }}"
         state: directory
@@ -94,6 +94,10 @@
       loop:
         - /opt/homelab-monitoring
         - /opt/homelab-monitoring/prometheus
+        - /opt/homelab-monitoring/grafana
+        - /opt/homelab-monitoring/grafana/datasources
+        - /opt/homelab-monitoring/grafana/dashboards
+        - /opt/homelab-monitoring/grafana/panels
 
     - name: Validate the Compose file before installing it
       ansible.builtin.copy:
@@ -134,6 +138,7 @@
       loop:
         - check_metrics.py
         - check_prometheus.py
+        - check_grafana.py
 
     - name: Start or update Node Exporter and Prometheus
       ansible.builtin.shell: |
@@ -173,6 +178,65 @@
     - name: Show the verified Prometheus target
       ansible.builtin.debug:
         msg: "{{ collected.stdout }}"
+
+    - name: Keep the Grafana bootstrap credential private to the guest
+      ansible.builtin.file:
+        path: /etc/homelab-monitoring
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Generate the Grafana admin password only on first deployment
+      ansible.builtin.copy:
+        content: "{{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) }}\n"
+        dest: /etc/homelab-monitoring/grafana-admin
+        force: false
+        owner: root
+        # Grafana runs as 472:0 and receives only this file, mounted read-only.
+        group: root
+        mode: '0440'
+      no_log: true
+
+    - name: Install Grafana provisioning files and dashboard
+      ansible.builtin.copy:
+        src: "grafana/{{ item }}"
+        dest: "/opt/homelab-monitoring/grafana/{{ item }}"
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - datasources/prometheus.yaml
+        - dashboards/provider.yaml
+        - panels/homelab.json
+      register: grafana_files
+
+    - name: Apply Grafana provisioning on startup when files change
+      ansible.builtin.shell: |
+        set -eu
+        before=$(docker compose ps --quiet --status running grafana)
+        docker compose up --detach --wait --wait-timeout 60 {{ '--force-recreate' if grafana_files.changed else '' }} grafana
+        after=$(docker compose ps --quiet --status running grafana)
+        test -n "$after"
+        if [ "$before" != "$after" ]; then
+          echo "Grafana container changed"
+        fi
+      args:
+        chdir: /opt/homelab-monitoring
+      register: grafana_up
+      changed_when: "'Grafana container changed' in grafana_up.stdout_lines"
+
+    - name: Check Grafana login, dashboard and data through its Prometheus connection
+      ansible.builtin.command: /usr/bin/python3 /opt/homelab-monitoring/check_grafana.py
+      register: grafana
+      changed_when: false
+      retries: 30
+      delay: 3
+      until: grafana is succeeded
+
+    - name: Show the verified Grafana dashboard
+      ansible.builtin.debug:
+        msg: "{{ grafana.stdout }}"
 
   handlers:
     - name: Reload Nginx

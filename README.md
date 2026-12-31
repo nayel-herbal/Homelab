@@ -1,14 +1,53 @@
 # HomelabV1
 
-HomelabV1 builds a Debian 13 VM from a regular Fedora user account. Cloud-init sets up SSH access. Ansible configures Nginx and Docker, then starts Node Exporter and Prometheus through Docker Compose. A separate WireGuard test connects two isolated network namespaces inside Debian.
+A reproducible Debian 13 server on Fedora 44. The lab runs under a regular Fedora account with KVM and `qemu:///session`. Cloud-init prepares SSH access, then Ansible configures Nginx and deploys three monitoring services with Docker Compose inside the VM.
+
+[Architecture](#architecture) · [Run on Fedora](#run-on-fedora) · [Open Grafana](#grafana-dashboard) · [Troubleshooting](#checks-and-troubleshooting)
 
 ## Verified on Fedora 44 · 31 December 2026
+
+<table>
+  <tr>
+    <td width="46%" align="center">
+      <a href="docs/grafana.png"><img src="docs/grafana.png" alt="Grafana dashboard showing the Debian guest, Node Exporter up, 4.3% CPU busy, 27.7% RAM used and Ethernet traffic" width="420"></a>
+    </td>
+    <td valign="middle">
+      <strong>Debian guest · 2 vCPUs · 2 GiB RAM · 20 GiB disk</strong>
+      <p>Grafana displayed all 10 panels over an SSH tunnel. The <a href="ansible/check_grafana.py">automated check</a> ran all 12 queries through Grafana and confirmed that Node Exporter was up.</p>
+      <p>A second deployment completed all 27 tasks with <strong>zero changes and zero failures</strong>.</p>
+      <p>At the last sample, the guest had 1.4 GiB of available RAM and 16.0 GiB free on the root filesystem.</p>
+      <a href="docs/grafana.png">Full-size screenshot</a> · <a href="ansible/grafana/panels/homelab.json">Dashboard JSON</a>
+    </td>
+  </tr>
+</table>
+
+### Deployment and service checks
+
+| Test on the running VM | Observed result |
+| --- | --- |
+| First `make deploy` with Grafana | `ok=27 changed=8 unreachable=0 failed=0` |
+| Repeat `make deploy` | `ok=27 changed=0 unreachable=0 failed=0` |
+| [Prometheus](ansible/check_prometheus.py) | Scraped Node Exporter on `127.0.0.1:9100` every 30 seconds. The target reported `up=1`. |
+| [Grafana](ansible/check_grafana.py) | Verified the guest listener at `127.0.0.1:3000`, authenticated access and data for all 12 queries. |
+| `make check` from Fedora | HTTP 200 and the exact body `homelab-v1 ok` from `/healthz` on port 8081. |
+| [WireGuard test](vm/vpn-test.sh) | Two temporary network namespaces inside Debian completed a handshake and exchanged 3 of 3 pings with 0% packet loss. |
+
+**Access scope.** The browser reached Grafana through SSH. The WireGuard test ran inside the guest. Access from a second device over a home VPN remains a [separate milestone](#next-milestone-at-home).
+
+With the VM running, run the following command twice from Fedora. On the second run, look for `changed=0` and `failed=0` alongside the service checks.
+
+```sh
+make deploy && make check && make vpn-test
+```
+
+<details>
+<summary>Earlier deployment measurements and Prometheus restart test</summary>
 
 The lab ran on an x86-64 workstation with KVM, QEMU 10.2.2 and libvirt 12.0.0 using `qemu:///session`. The Debian guest used 2 vCPUs, 2 GiB of RAM and a 20 GiB sparse disk.
 
 ### Node Exporter 1.13.1
 
-The first deployment added Node Exporter to the running VM. Repeating the same playbook immediately confirmed that Ansible could leave the working service in place.
+The first monitoring deployment added Node Exporter to the running VM. Repeating the same playbook immediately confirmed that Ansible could leave the working service in place.
 
 | Test | Observed result |
 | --- | --- |
@@ -23,8 +62,7 @@ The [verification script](ansible/check_metrics.py) queried the exporter directl
 
 ### Prometheus deployment
 
-Prometheus 3.13.7 runs alongside Node Exporter through Docker Compose.
-Both container images are pinned by digest.
+At this stage, Docker Compose ran Prometheus 3.13.7 alongside Node Exporter. Both images were pinned by digest.
 
 | Verification | Observed result |
 | --- | --- |
@@ -36,7 +74,7 @@ Both container images are pinned by digest.
 | Persistent storage | Named Docker volume mounted at `/prometheus` |
 | Restart test | All four historical samples retained with identical timestamps |
 
-### Resource consumption
+### Resource consumption before Grafana
 
 Measurements taken six minutes after startup with both monitoring
 services running inside the Debian VM.
@@ -83,6 +121,8 @@ containers, the guest had 1.6 GiB of memory available, 18 GiB of free disk
 space and no swap. Docker and containerd accounted for 42.2 MiB together.
 The one-shot image test printed Node Exporter 1.13.1 for linux/amd64.
 
+</details>
+
 ## Architecture
 
 ```mermaid
@@ -101,6 +141,9 @@ flowchart TD
     setup -->|"Docker Compose"| prom["Prometheus · Debian loopback 9090"]
     prom -->|"GET /metrics every 30s"| exporter
     prom -->|"Time series"| data["Docker volume · prometheus-data"]
+    host -->|"Browser · 127.0.0.1 port 3001"| tunnel["SSH local forwarding"]
+    tunnel -->|"Guest loopback 3000"| grafana["Grafana"]
+    grafana -->|"PromQL"| prom
 ```
 
 ## Run on Fedora
@@ -126,6 +169,7 @@ A successful run ends with `PASS  http://127.0.0.1:8081/healthz  HTTP 200  homel
 | Command | What it does |
 | --- | --- |
 | `make ssh` | Opens a key-authenticated shell as the guest administrator, `lab`. |
+| `make grafana` | Opens a guest shell with a loopback-only SSH tunnel to Grafana. |
 | `make deploy` | Applies the playbook to the running VM and checks HTTP. Repeat immediately to check for `changed=0`. |
 | `make check` | Requires HTTP 200 and the exact expected body from the host. |
 | `make vpn-test` | Checks a WireGuard handshake and ping between temporary network namespaces inside Debian. |
@@ -142,16 +186,16 @@ A successful run ends with `PASS  http://127.0.0.1:8081/healthz  HTTP 200  homel
 ## Debian guest metrics
 
 On Fedora, run `make deploy` on a running VM, or `make up` for a fresh VM.
-Debian needs access to Quay on the first image pull. Ansible installs the
+The first deployment pulls images from Quay and Docker Hub. Ansible installs the
 [Compose file](ansible/compose.yaml), [Prometheus configuration](ansible/prometheus/prometheus.yml)
-and both checks under `/opt/homelab-monitoring`. It validates changes with
+and the monitoring checks under `/opt/homelab-monitoring`. It checks the Compose and Prometheus configurations with
 `docker compose config` and the pinned image's `promtool check config` before
-installing each configuration file.
+installing them.
 
 Docker runs inside Debian. Node Exporter shares the guest's network, PID and
 UTS namespaces and reads the guest filesystem through a read-only mount at
 `/host`. It runs as a non-root user with all capabilities dropped. Only the
-CPU, memory, filesystem, network and host identity collectors are enabled.
+CPU, memory, filesystem, network, boot statistics and host identity collectors are enabled.
 Node Exporter listens on Debian's `127.0.0.1:9100`. Prometheus shares the
 guest network so it can scrape that address every 30 seconds. Its own API
 listens on `127.0.0.1:9090` in Debian. Neither port is forwarded to Fedora.
@@ -185,6 +229,56 @@ If only the second fails, inspect `sudo docker compose logs --tail 40 prometheus
 and the target address in `prometheus/prometheus.yml`. Edit the tracked files
 in the Fedora checkout and redeploy. Repeat `make deploy` to check for
 `changed=0`, then run `make check` and `make vpn-test` on Fedora.
+
+## Grafana dashboard
+
+Grafana 12.4.18 uses a [provisioned Prometheus data source](ansible/grafana/datasources/prometheus.yaml)
+and a [ten-panel dashboard](ansible/grafana/panels/homelab.json). All three monitoring images are pinned by digest. Grafana listens on
+`127.0.0.1:3000` inside Debian. After a successful deployment, open the SSH
+tunnel from the Fedora checkout.
+
+```sh
+make grafana
+```
+
+1. In the new Debian shell, run `sudo cat /etc/homelab-monitoring/grafana-admin`
+   in private. Ansible creates a random password once per VM. Keep it out of
+   Git, screenshots, shared terminal output and chat.
+2. Keep the shell open. In a Fedora browser, open
+   [Debian overview](http://127.0.0.1:3001/d/homelab-v1/guest) and sign in as
+   `admin` with that password. The dashboard refreshes every 30 seconds.
+3. Sign out and type `exit` in the Debian shell to close the tunnel. This uses
+   the existing SSH connection on port 2223. No new QEMU port is required.
+
+The top row shows Node Exporter scrape status, Debian uptime, average
+CPU busy time, RAM usage and occupied blocks on the root filesystem.
+The charts show CPU and memory trends, Ethernet traffic, available memory,
+available root space and scrape duration. CPU and network rates use five-minute
+windows and require at least two scrapes. Uptime comes from the kernel boot
+time supplied by Node Exporter's `stat` collector.
+
+**Deployment check.** The [Grafana test](ansible/check_grafana.py) checks the
+loopback listener, database and authenticated dashboard, then evaluates all
+12 queries through Grafana. It requires finite results and `up=1`. The first
+deployment may retry while Prometheus gathers samples. To repeat the test
+inside Debian, run the following.
+
+```sh
+cd /opt/homelab-monitoring
+sudo python3 check_grafana.py
+sudo docker compose stats --no-stream
+```
+
+If the test fails, inspect `sudo docker compose logs --tail 40 grafana`
+and `python3 check_prometheus.py`. If Fedora port 3001 is busy, close any
+earlier tunnel before retrying.
+
+**Changes and storage.** Edit the files under `ansible/grafana/` and run
+`make deploy`. Changes to these files recreate only the Grafana service.
+The `grafana-data` volume holds its database. The password file seeds the
+initial admin account and the verification script reads it at runtime.
+If you rotate the password in Grafana, update the protected file to match.
+Changing that file alone does not reset an existing database.
 
 ## Rebuild on a second computer
 

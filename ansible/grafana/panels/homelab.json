@@ -1,0 +1,457 @@
+{
+  "uid": "homelab-v1",
+  "title": "HomelabV1 · Debian overview",
+  "description": "Debian guest metrics collected by Prometheus every 30 seconds.",
+  "schemaVersion": 39,
+  "version": 1,
+  "tags": ["homelab", "debian", "prometheus"],
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {"from": "now-15m", "to": "now"},
+  "editable": false,
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Exporter",
+      "description": "Result of the latest Prometheus scrape. Missing data means the target status is unknown.",
+      "gridPos": {"x": 0, "y": 0, "w": 4, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "No data",
+          "color": {"mode": "fixed", "fixedColor": "green"},
+          "mappings": [
+            {
+              "type": "value",
+              "options": {"0": {"text": "DOWN", "color": "red"}, "1": {"text": "UP", "color": "green"}}
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {"values": false, "calcs": ["lastNotNull"], "fields": ""},
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+          "expr": "up{job=\"node-exporter\",instance=\"127.0.0.1:9100\"}",
+          "legendFormat": "Target",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Uptime",
+      "description": "Elapsed time since the guest kernel started, independent of container restarts.",
+      "gridPos": {"x": 4, "y": 0, "w": 5, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+      "fieldConfig": {
+        "defaults": {"unit": "s", "decimals": 0, "noValue": "No data", "color": {"mode": "fixed", "fixedColor": "blue"}},
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {"values": false, "calcs": ["lastNotNull"], "fields": ""},
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+          "expr": "time() - node_boot_time_seconds{job=\"node-exporter\",instance=\"127.0.0.1:9100\"}",
+          "legendFormat": "Uptime",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "CPU busy",
+      "description": "Non-idle time averaged across all guest CPUs over five minutes.",
+      "gridPos": {"x": 9, "y": 0, "w": 5, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "noValue": "No data",
+          "color": {"mode": "thresholds"},
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "orange", "value": 75},
+              {"color": "red", "value": 90}
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {"values": false, "calcs": ["lastNotNull"], "fields": ""},
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+          "expr": "100 * (1 - avg(rate(node_cpu_seconds_total{job=\"node-exporter\",instance=\"127.0.0.1:9100\",mode=\"idle\"}[5m])))",
+          "legendFormat": "CPU",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "RAM used",
+      "description": "Total minus available memory, as a percentage of total RAM.",
+      "gridPos": {"x": 14, "y": 0, "w": 5, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "noValue": "No data",
+          "color": {"mode": "thresholds"},
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "orange", "value": 75},
+              {"color": "red", "value": 90}
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {"values": false, "calcs": ["lastNotNull"], "fields": ""},
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+          "expr": "100 * (1 - node_memory_MemAvailable_bytes{job=\"node-exporter\",instance=\"127.0.0.1:9100\"} / node_memory_MemTotal_bytes{job=\"node-exporter\",instance=\"127.0.0.1:9100\"})",
+          "legendFormat": "RAM",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Root used",
+      "description": "Occupied blocks on / as a percentage of total capacity.",
+      "gridPos": {"x": 19, "y": 0, "w": 5, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "noValue": "No data",
+          "color": {"mode": "thresholds"},
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "orange", "value": 75},
+              {"color": "red", "value": 90}
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {"values": false, "calcs": ["lastNotNull"], "fields": ""},
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+          "expr": "100 * (1 - node_filesystem_free_bytes{job=\"node-exporter\",instance=\"127.0.0.1:9100\",mountpoint=\"/\"} / node_filesystem_size_bytes{job=\"node-exporter\",instance=\"127.0.0.1:9100\",mountpoint=\"/\"})",
+          "legendFormat": "Disk",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "CPU and memory",
+      "description": "CPU is a five-minute average. RAM is a point-in-time measurement.",
+      "gridPos": {"x": 0, "y": 4, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "noValue": "No data",
+          "color": {"mode": "fixed", "fixedColor": "blue"},
+          "min": 0,
+          "max": 100,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisBorderShow": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byFrameRefID", "options": "B"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "purple"}}]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": ["lastNotNull"]},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+          "expr": "100 * (1 - avg(rate(node_cpu_seconds_total{job=\"node-exporter\",instance=\"127.0.0.1:9100\",mode=\"idle\"}[5m])))",
+          "legendFormat": "CPU busy",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+          "expr": "100 * (1 - node_memory_MemAvailable_bytes{job=\"node-exporter\",instance=\"127.0.0.1:9100\"} / node_memory_MemTotal_bytes{job=\"node-exporter\",instance=\"127.0.0.1:9100\"})",
+          "legendFormat": "RAM used",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Ethernet traffic",
+      "description": "Five-minute average traffic per Ethernet interface in bytes per second. Loopback and Docker interfaces are excluded.",
+      "gridPos": {"x": 12, "y": 4, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "decimals": 1,
+          "noValue": "No data",
+          "color": {"mode": "fixed", "fixedColor": "green"},
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisBorderShow": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byFrameRefID", "options": "B"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": ["lastNotNull"]},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+          "expr": "rate(node_network_receive_bytes_total{job=\"node-exporter\",instance=\"127.0.0.1:9100\",device=~\"en.*|eth.*\"}[5m])",
+          "legendFormat": "RX · {{device}}",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+          "expr": "rate(node_network_transmit_bytes_total{job=\"node-exporter\",instance=\"127.0.0.1:9100\",device=~\"en.*|eth.*\"}[5m])",
+          "legendFormat": "TX · {{device}}",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Available memory",
+      "description": "Memory available for applications as estimated by the guest kernel.",
+      "gridPos": {"x": 0, "y": 12, "w": 8, "h": 7},
+      "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "decimals": 1,
+          "noValue": "No data",
+          "color": {"mode": "fixed", "fixedColor": "purple"},
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisBorderShow": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": ["lastNotNull"]},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+          "expr": "node_memory_MemAvailable_bytes{job=\"node-exporter\",instance=\"127.0.0.1:9100\"}",
+          "legendFormat": "Available",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Available space on /",
+      "description": "Space available to unprivileged processes, excluding reserved blocks.",
+      "gridPos": {"x": 8, "y": 12, "w": 8, "h": 7},
+      "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "decimals": 1,
+          "noValue": "No data",
+          "color": {"mode": "fixed", "fixedColor": "blue"},
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisBorderShow": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": ["lastNotNull"]},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+          "expr": "node_filesystem_avail_bytes{job=\"node-exporter\",instance=\"127.0.0.1:9100\",mountpoint=\"/\"}",
+          "legendFormat": "Available",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Node Exporter scrape time",
+      "description": "Duration of each collection request from Prometheus to Node Exporter.",
+      "gridPos": {"x": 16, "y": 12, "w": 8, "h": 7},
+      "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 3,
+          "noValue": "No data",
+          "color": {"mode": "fixed", "fixedColor": "green"},
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisBorderShow": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": ["lastNotNull"]},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "homelab-prom"},
+          "expr": "scrape_duration_seconds{job=\"node-exporter\",instance=\"127.0.0.1:9100\"}",
+          "legendFormat": "Duration",
+          "instant": false,
+          "range": true
+        }
+      ]
+    }
+  ]
+}
