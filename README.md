@@ -1,6 +1,22 @@
 # HomelabV1
 
-A Debian 13 server that can be rebuilt from a Fedora checkout. The first exercise is to deploy a small Nginx service, verify it from both sides of the VM boundary, then reproduce it on a second workstation. A separate WireGuard test runs two peers inside the guest.
+HomelabV1 builds a Debian 13 VM from a regular Fedora user account. Cloud-init sets up SSH access, Ansible deploys Nginx, and a test inside the guest connects two isolated Linux network namespaces through WireGuard.
+
+## Verified on Fedora 44
+
+The lab ran on an x86-64 workstation with KVM, QEMU 10.2.2 and libvirt 12.0.0 using `qemu:///session`. The Debian guest used 2 vCPUs, 2 GiB of RAM and a 20 GiB sparse disk.
+
+| Check | Observed result |
+| --- | --- |
+| `make doctor` | Q35 hardware, storage and both loopback ports passed |
+| `make up` | SSH connected and Ansible reported 9 tasks OK, 4 changed, 0 failed |
+| `make deploy` | The second run reported 8 tasks OK, 0 changed, 0 failed |
+| Nginx health check | HTTP 200 with `homelab-v1 ok` inside Debian and through Fedora port 8081 |
+| `make vpn-test` | WireGuard handshake succeeded and all 3 pings returned with 0% packet loss |
+
+On the second run, the Nginx configuration already matched the playbook, so Ansible skipped the reload handler. That accounts for the difference in task counts.
+
+## Architecture
 
 ```mermaid
 flowchart TD
@@ -60,34 +76,18 @@ The launcher keeps private state in `~/goinfre/HomelabV1-VM` when `~/goinfre` is
 
 **What travels through Git** is the VM definition, cloud-init template, Ansible playbook, service configuration and tests. Put lasting configuration changes in these files. Manual guest edits, application data and private keys stay on the original machine. Back up any data separately before leaving temporary storage.
 
-<details>
-<summary>Git commands for the first transfer</summary>
-
-Create an empty GitHub repository called `HomelabV1`. From the extracted project directory, set the account variable to your GitHub login. These commands assume that Git is configured and your workstation already has SSH access to GitHub.
+To reproduce the lab from a public checkout, run the following commands on a second Fedora host.
 
 ```sh
-github_account=nayel-herbal
-git init -b main
-git add .gitignore README.md Makefile vm/domain.xml vm/user-data vm/lab.py vm/vpn-test.sh ansible/site.yml ansible/nginx.site
-git diff --cached --stat
-git commit -m "Provision a Debian lab with Ansible and test HTTP and WireGuard"
-git remote add origin "git@github.com:$github_account/HomelabV1.git"
-git push -u origin main
-```
-
-On the home workstation with GitHub access configured, use a fresh checkout.
-
-```sh
-git clone git@github.com:nayel-herbal/Homelab.git HomelabV1
+git clone https://github.com/nayel-herbal/Homelab.git HomelabV1
 cd HomelabV1
 make doctor
 make up
+make deploy
 make vpn-test
 ```
 
-For later changes, edit the tracked files, review `git diff`, commit and push. At home run `git pull --ff-only` and `make up` to apply the service configuration. The VM seed only runs on first boot.
-
-</details>
+For later changes, run `git pull --ff-only` and `make up` to apply the service configuration. The VM seed only runs on first boot.
 
 ## Checks and troubleshooting
 
@@ -101,25 +101,17 @@ For later changes, edit the tracked files, review `git diff`, commit and push. A
   ```
 
 - **Host port occupied.** Check `ss -ltn` for 2223 and 8081. The VM uses a separate domain and port from an SSH service on 2222.
-- **PCI conflict at startup.** The QEMU network card uses slot `0x10` on `pcie.0`, leaving slot 1 available for VGA. After updating the checkout, run `make doctor` to validate the template before retrying. The launcher regenerates the file in the VM storage directory during startup.
 - **Boot or SSH delay.** Use `virsh -c qemu:///session list` and `virsh -c qemu:///session console homelab-v1`. Leave the console with Ctrl+] and rerun `make up` when the VM is ready.
 - **Service failure.** Inside `make ssh`, check `sudo nginx -t`, `systemctl status nginx` and `sudo journalctl -u nginx -n 30`. To practise recovery, stop Nginx from the guest, run `make check` from Fedora and confirm it fails. Run `make deploy` to restore service.
 - **Reboot check.** Run `sudo systemctl reboot` inside the guest. After startup, run `make check` before redeploying to verify automatic startup.
 
-## Test record
+## Debugging the first boot
 
-The initial test used Debian 13 under QEMU software emulation with one vCPU, a verified local copy of the Debian packages, and the same disk image, cloud-init seed template and port forwards used here. The configured Fedora target uses two vCPUs and KVM. Its libvirt XML passed schema validation. The school workstation and home network still need on-site checks.
+QEMU initially refused to start because the network card occupied PCI slot 1, which libvirt had assigned to VGA. Inspecting the generated QEMU arguments with `virsh domxml-to-native` showed that the network card had no explicit address. Assigning it to slot `0x10` resolved the collision. The compatibility check now creates a temporary paused domain so it can catch the same issue before downloading the guest image.
 
-| Test | Observed result |
-| --- | --- |
-| First Ansible run | 9 tasks OK, 4 changed, 0 failed |
-| Nginx health check | HTTP 200 inside the guest and through host port 8081 |
-| WireGuard between namespaces | Handshake established, 3 of 3 pings returned |
-| Git transfer through a local remote | All nine tracked files matched the fresh clone |
+## Next milestone at home
 
-## Home network milestone
-
-Reproduce the local checks first. The next design step is a private libvirt network and a WireGuard gateway on the home Fedora host. Verify access from a second device on an external network, including the disconnected case and separate permissions for HTTPS and SSH. Record those results after testing. The future `ft_transcendence` password manager is a separate application milestone.
+The current WireGuard test runs entirely inside the Debian guest. The next milestone is a private libvirt network with a WireGuard gateway on the home Fedora host. A second device on an external network will test access with the tunnel connected and disconnected, followed by separate permission checks for HTTPS and SSH. The planned `ft_transcendence` password manager will be a later application deployment.
 
 ## Technical references
 
