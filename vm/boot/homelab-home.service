@@ -1,0 +1,17 @@
+[Unit]
+Description=Start the existing filtered Homelab home guest
+Wants=network-online.target firewalld.service virtnetworkd.service virtqemud.socket wg-quick@wg0.service
+After=network-online.target firewalld.service virtnetworkd.service virtqemud.socket wg-quick@wg0.service
+RequiresMountsFor=/var/lib/libvirt/images
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+ExecStart=/usr/bin/python3 -IB /etc/homelab-boot/guard.py start
+ExecStop=/usr/bin/python3 -IB /etc/homelab-boot/guard.py shutdown
+TimeoutStartSec=120s
+TimeoutStopSec=100s
+
+[Install]
+WantedBy=multi-user.target

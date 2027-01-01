@@ -73,8 +73,8 @@ For an existing running VM, use `make home-up` once to install the unit,
 then `make home-stop` and, after shutdown, `make home-up` to refresh SMBIOS.
 After a Debian reboot, use `make home-check` directly to verify persistence.
 Run `make home-docker-check` and `make home-https-check` after the services
-are ready. After a Fedora reboot the transient VM still needs a manual
-`make home-up`.
+are ready. Without the optional system unit below, the transient VM still
+needs a manual `make home-up` after a Fedora reboot.
 
 To check idempotence, repeat `make home-up` twice on the running filtered
 guest. Compare the unit and profile hashes and timestamps, systemd invocation
@@ -85,6 +85,39 @@ no permanent peer and `make check` if the session VM is running.
 Tests use a real HTTPS connection, DNS queries and temporary
 listeners on both ends. The LAN test assumes a gateway at 192.168.1.254.
 A timeout alone cannot establish which device dropped a packet.
+
+### Unattended Fedora startup
+
+After installing the filtered network, private DNS and WireGuard, run
+`make home-boot-install` once. It checks the current configuration,
+installs root-owned files in /etc/homelab-boot and systemd system units,
+and enables homelab-home.service for multi-user.target. Repeating the
+installation checks for drift. No host service or VM is restarted.
+The installed VM definition uses the existing UUID, disk and seed from
+system libvirt. It contains no home-directory path, keys or session VM.
+
+The system virtnetworkd drop-in requires firewalld first. This dependency
+also applies to other networks served by that system daemon. The wg0
+drop-in waits for network-online.target, firewalld and libvirt, then checks
+the actual bridge, routing, firewall and libvirt reject chains before
+wg-quick starts. Its existing PreUp installs the VPN filter before listening.
+The guest unit checks the live VPN table and HTTPS exceptions before
+creating the transient domain. Missing prerequisites block startup after
+a bounded wait. The unit requests graceful guest shutdown at system shutdown.
+It does not force power-off or monitor guest application health.
+
+Run `make home-boot-report` before any libvirt request after reboot.
+Use `make home-boot-check` for live prerequisites and
+`python3 -B vm/boot/test_guard.py` for isolated tests. For boot verification,
+see [the Fedora checklist](fedora-reboot.md). Do not use home-up to mask
+a failed automatic start. Check the system journal first.
+
+For rollback, run `make home-boot-remove` from the same checkout. This
+disables the unit, removes the managed files and reloads systemd metadata.
+It does not stop running guests, reload firewalld or undo WireGuard itself.
+The next boot returns to manual VM startup. Roll back before changing the
+managed network or switching to the isolated profile. After rollback,
+shut down the transient guest manually before powering off Fedora.
 
 ### Return to isolation
 

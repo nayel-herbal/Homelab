@@ -1,0 +1,8 @@
+[Unit]
+Requires=firewalld.service virtnetworkd.socket
+Wants=virtnetworkd.service
+After=firewalld.service virtnetworkd.service virtnetworkd.socket
+
+[Service]
+ExecStartPre=/usr/bin/python3 -IB /etc/homelab-boot/guard.py pre
+TimeoutStartSec=120s

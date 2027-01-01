@@ -24,6 +24,10 @@ help:
 	@echo "make home-filter   Enable filtered egress and test the home guest"
 	@echo "make home-isolate  Restore the isolated home network"
 	@echo "make home-check    Verify the selected home network profile"
+	@echo "make home-boot-install Enable filtered home guest startup at next boot"
+	@echo "make home-boot-check   Verify boot network prerequisites"
+	@echo "make home-boot-report Capture initial boot evidence without activating libvirt"
+	@echo "make home-boot-remove  Disable home startup without stopping services"
 	@echo "make home-wg-setup Configure Fedora WireGuard on the LAN (WG_PORT=41820)"
 	@echo "make home-wg-check Test the Fedora tunnel with a temporary local client"
 	@echo "make restore-test   Restore test data to a disposable, isolated Debian VM"
@@ -65,3 +69,18 @@ home-cert-install:
 
 home-cert-check:
 	@systemctl --user start homelab-cert.service
+
+.PHONY: home-boot-install home-boot-check home-boot-remove
+home-boot-install:
+	@cmp "$(HOME)/.local/share/HomelabV1-Home/installed" "$(HOME)/.local/share/HomelabV1-Home/instance-id"
+	@pkexec /usr/bin/python3 -IB "$(CURDIR)/vm/boot/install.py" install "$$(cat "$(HOME)/.local/share/HomelabV1-Home/installed")"
+
+home-boot-check:
+	@pkexec /usr/bin/python3 -IB /etc/homelab-boot/guard.py check
+
+home-boot-remove:
+	@pkexec /usr/bin/python3 -IB "$(CURDIR)/vm/boot/install.py" remove
+
+.PHONY: home-boot-report
+home-boot-report:
+	@bash vm/boot/report.sh
