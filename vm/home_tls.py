@@ -29,15 +29,16 @@ def openssl(*args, data=None):
     return subprocess.check_output(["openssl", *args], input=data)
 
 
-def issue(state, ssh):
+def issue(state, ssh, *, activate=None, force=False):
     pki = state / "pki"
-    pki.mkdir(mode=0o700, exist_ok=True)
+    if activate is None:
+        pki.mkdir(mode=0o700, exist_ok=True)
     if pki.is_symlink() or pki.stat().st_uid != os.getuid() or pki.stat().st_mode & 0o077:
         raise SystemExit("Expected private PKI directory (0700)")
     key, ca, leaf = (pki / n for n in ("ca.key", "ca.crt", "grafana.crt"))
     with tempfile.TemporaryDirectory(dir=pki) as work:
         tmp = Path(work)
-        if not key.exists() and not ca.exists() and not leaf.exists():
+        if activate is None and not key.exists() and not ca.exists() and not leaf.exists():
             openssl("req", "-new", "-x509", "-nodes", "-newkey", "ec",
                     "-pkeyopt", "ec_paramgen_curve:prime256v1", "-days", "3650",
                     "-subj", "/CN=Homelab Private CA", "-keyout", tmp / key.name,
@@ -52,18 +53,24 @@ def issue(state, ssh):
         if openssl("pkey", "-in", key, "-pubout") != openssl("x509", "-in", ca, "-pubkey", "-noout"):
             raise SystemExit("CA key mismatch")
         openssl("x509", "-in", ca, "-checkend", str(90 * 86400), "-noout")
-        csr = subprocess.check_output(ssh + [CSR])
+        request = CSR
+        if activate is not None:
+            request = f"sudo -n openssl req -new -key /etc/homelab-tls/grafana.key -subj /CN={HOST}"
+        csr = subprocess.check_output(ssh + [request], timeout=30)
         # OpenSSL 3.5 can write the verification status to stdout.
         openssl("req", "-noout", "-verify", data=csr)
         public = openssl("req", "-noout", "-pubkey", data=csr)
         verify = ("verify", "-CAfile", ca, "-purpose", "sslserver", "-verify_hostname", HOST)
-        if leaf.exists() and openssl("x509", "-in", leaf, "-noout", "-pubkey") == public:
+        if not force and leaf.exists() and openssl("x509", "-in", leaf, "-noout", "-pubkey") == public:
             try:
                 openssl(*verify, leaf)
                 openssl("x509", "-in", leaf, "-noout", "-checkend", str(RENEW))
-                return pki
             except subprocess.CalledProcessError:
                 pass
+            else:
+                if activate is not None:
+                    activate(leaf)
+                return pki
         extensions = tmp / "extensions"
         extensions.write_text(EXTENSIONS)
         new = tmp / leaf.name
@@ -71,5 +78,7 @@ def issue(state, ssh):
                 str(secrets.randbits(159) or 1), "-days", "90", "-sha256",
                 "-subj", f"/CN={HOST}", "-extfile", extensions, "-out", new, data=csr)
         openssl(*verify, new)
+        if activate is not None:
+            activate(new)
         new.replace(leaf)
     return pki

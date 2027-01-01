@@ -1,0 +1,9 @@
+[Unit]
+Description=Validate and renew the home Grafana HTTPS certificate
+
+[Service]
+Type=oneshot
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=4min
+ExecStart=/usr/bin/python3 -EBs %h/.local/share/HomelabV1-Home/renew/home_cert_renew.py

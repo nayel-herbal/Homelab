@@ -16,6 +16,8 @@ help:
 	@echo "make home-dns-off  Remove the private zone and keep filtered egress"
 	@echo "make home-ssh      Open the home guest shell"
 	@echo "make home-https-check Verify TLS, Grafana login and network isolation"
+	@echo "make home-cert-install Install the Fedora user timer and check HTTPS"
+	@echo "make home-cert-check   Run scheduled certificate maintenance now"
 	@echo "make home-docker-check Verify monitoring isolation and service connections"
 	@echo "make home-grafana  Open private Grafana in a dedicated Firefox profile"
 	@echo "make home-deploy   Test filtering, deploy Ansible in the home VM and retest"
@@ -56,3 +58,10 @@ home-backup:
 home-restore-test:
 	@test -n "$(BACKUP)" || { echo "Specify BACKUP=/absolute/path/to/backup"; exit 1; }
 	@python3 -B vm/monitoring_backup.py restore "$(BACKUP)"
+
+.PHONY: home-cert-install home-cert-check
+home-cert-install:
+	@sh vm/home-cert-install.sh
+
+home-cert-check:
+	@systemctl --user start homelab-cert.service

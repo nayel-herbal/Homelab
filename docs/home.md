@@ -237,12 +237,47 @@ the school profile unchanged. HTTP still serves the two health routes.
 - The server key is created in Debian at `/etc/homelab-tls/grafana.key`,
   owned by root with mode 0600. Only its CSR travels to Fedora. The deployment
   archive receives the public `ca.crt` and `grafana.crt` files.
-- Run `make home-deploy` before expiry. It renews the 90-day certificate
-  when fewer than 21 days remain or the guest key changes. There is no timer.
-  A changed certificate causes an Nginx configuration check and reload.
+- Use `make home-deploy` for initial provisioning. After the first successful
+  HTTPS deployment, run `make home-cert-install` as the Fedora user. This
+  copies the renewal scripts into the private home state, installs and
+  enables `homelab-cert.timer` and runs the service once. Repeat the install
+  after changing the scripts. The user manager needs lingering to run while
+  logged out. Check with `loginctl show-user "$USER" -p Linger`.
+- The persistent timer checks every six hours with up to 15 minutes of
+  jitter. `make home-cert-check` runs the same check immediately. The service
+  uses the deployment lock, a pinned SSH host key and the guest identity.
+  It never starts a stopped VM, creates a CA or copies either private key.
+  A failed check is recorded in the user journal and retried at the next
+  scheduled run. Inspect `journalctl --user -u homelab-cert.service -n 25`
+  and `systemctl --user list-timers homelab-cert.timer`. Check the VM,
+  network, clock and PKI before retrying. Renew the CA separately if it
+  has fewer than 90 days left.
+- The 90-day leaf renews within 21 days of expiry or on a guest key change.
+  The guest verifies the candidate against the CA, hostname and its key.
+  If Debian is slightly behind Fedora it waits up to 30 seconds for the
+  validity window, then runs full verification. Larger offsets fail before
+  replacement. Check both clocks with `timedatectl` if that happens.
+  It replaces the leaf atomically, tests Nginx, reloads it and checks the
+  actual TLS certificate and Grafana health. On activation failure it
+  restores the previous file and attempts a reload. Fedora publishes the
+  candidate only after the guest succeeds. An unchanged leaf still requires
+  a successful TLS and health check.
+- Run `python3 -B vm/test_home_cert.py` for offline tests with disposable
+  keys. For an approved live drill only, run
+  `python3 -B vm/home_cert_renew.py --force` and then `make home-cert-check`.
+  Verify the new serial and expiry, unchanged CA and no second rotation.
 - Run `make home-https-check` for TLS, login, dashboard, Grafana Live, logout,
   a headless Firefox login-page check and the network tests. These checks use
   the default Debian Nginx access log to confirm the Firefox request.
+
+On 2 January 2027 the live rotation and the subsequent unchanged check
+passed. The new leaf expires on 1 April 2027 at 23:01:10 UTC (2 April at
+01:01:10 in Paris). The CA and server key stayed in place. The TLS chain,
+login, dashboard, 12 queries, Grafana Live and logout passed. A transient
+user timer also ran the installed checker with just HOME and PATH. Fedora
+reported `Linger=yes` and the user manager started before the interactive
+session. This test kept the active session open. After a later logout,
+confirm an actual scheduled run with the user journal.
 
 ### Future VPN clients
 
