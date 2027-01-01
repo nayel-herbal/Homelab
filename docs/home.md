@@ -56,8 +56,8 @@ replies remain allowed. The following exceptions are specific to this stage.
 The HTTPS rule filters addresses and ports. It allows public destinations
 beyond Debian mirrors. It does not inspect TLS or block DNS over HTTPS.
 The special-use exclusions cover the home LAN, other private networks and
-shared IPv4 space. There is no guest IPv6 default route. The DNS forwarder
-does not yet define the lab's own names. There is no inbound port forwarding.
+shared IPv4 space. There is no guest IPv6 default route. Use the private DNS step below to
+add local records to the forwarder. There is no inbound port forwarding.
 
 The network and firewall configuration persist. The guest route and DNS
 settings are applied at runtime by `make home-up` after the firewall checks.
@@ -89,3 +89,46 @@ Grafana inside Debian. Fedora repeats the flow checks after provisioning.
 Run `make home-deploy` again to verify idempotence. Expect `changed=0`,
 `unreachable=0` and `failed=0` on an immediate second run. The separate
 `make deploy` command still targets only the school VM.
+
+## Private DNS
+
+Run `make home-dns` on a running, filtered home guest. The first activation
+checks access controls before publishing records, restarts the dedicated
+libvirt network and home guest, then validates access. A repeat run on the
+same profile only checks the configuration and traffic. No extra DNS daemon
+or package is installed. Libvirt manages dnsmasq on 10.77.10.1.
+
+| Name | IPv4 address |
+| --- | --- |
+| gateway.lab.home.arpa | 10.77.10.1 |
+| debian.lab.home.arpa | 10.77.10.10 |
+| grafana.lab.home.arpa | 10.77.10.10 |
+
+Only the Debian guest is allowed to query this server at present. The Grafana
+name points to the future HTTPS proxy. Adding a name opens no service ports.
+The zone is local to dnsmasq. Unknown names return NXDOMAIN. Fedora keeps its
+usual DNS servers and does not register this suffix with systemd-resolved.
+QEMU session networking can relay requests through Fedora. Two firewalld
+direct rules drop IPv4 packets to 10.77.10.1 port 53 over UDP and TCP unless
+they arrive on virbr-lab, including requests originating on the host. The
+hlab-dns policy then permits only the guest address. The direct interface is
+deprecated. Preserve the loopback test when migrating those rules.
+
+- `make home-check` compares active and saved XML, verifies active and permanent
+  DNS guards, tests each record over both transports from Debian, checks a
+  negative answer, and tests public DNS, HTTPS and blocked traffic.
+- `make home-dns-test` repeats those checks and tests denial from the session
+  guest if running. It uses Polkit for a temporary routed namespace on
+  192.0.2.0/30, removed on exit. This simulates another network. Test separately
+  from a physical LAN device during final validation.
+- `make home-dns-off` returns to filtered egress with ordinary DNS forwarding.
+  This restarts the home guest. Use `make home-isolate` for full isolation.
+
+### Future WireGuard access
+
+Keep the private DNS endpoint at 10.77.10.1. Route that address and the
+private proxy through the tunnel. Configure split DNS on authorized clients
+for `lab.home.arpa` only. Before enabling VPN DNS, update both the early drop
+rules and the firewalld host policy to allow only the approved peer addresses
+on wg0 for UDP/TCP 53. Keep the existing lab restrictions. Verify positive
+answers through the tunnel and repeat the outside tests with it disconnected.

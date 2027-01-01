@@ -46,6 +46,44 @@ class Profiles(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 home.check_network(root, not filtered)
 
+    def test_private_dns_scope(self):
+        for filtered in (False, True):
+            root = ET.fromstring(home_policy.network_xml(filtered, dns=True))
+            self.assertEqual(home.has_dns(root), filtered)
+        root.find("domain").set("register", "yes")
+        with self.assertRaises(SystemExit):
+            home.has_dns(root)
+        root.find("domain").set("register", "no")
+        root.find("dns/host").set("ip", "192.168.1.1")
+        with self.assertRaises(SystemExit):
+            home.has_dns(root)
+
+    def test_dns_guard(self):
+        rules = list(home_policy.guard_rules())
+        self.assertEqual({r[r.index("-p") + 1] for r in rules}, {"tcp", "udp"})
+        for rule in rules:
+            self.assertEqual(rule[4:9], ("!", "-i", "virbr-lab", "-d", "10.77.10.1"))
+            self.assertEqual(rule[-4:], ("--dport", "53", "-j", "DROP"))
+
+    def test_guard_drift(self):
+        full = "\n".join(home.shlex.join(rule) for rule in home_policy.guard_rules())
+        partial = full.splitlines()[0]
+        for active, permanent in [(full, partial), (partial, full)]:
+            with mock.patch.object(lab, "output", side_effect=[active, permanent]):
+                with self.assertRaisesRegex(SystemExit, "DNS protection"):
+                    home.check_dns_guards()
+
+    def test_dns_repeat_only_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "instance-id").write_text(str(uuid.uuid4()))
+            with (mock.patch.object(home, "STATE", Path(tmp)),
+                  mock.patch.object(lab, "output", return_value=home_policy.network_xml(True, True)),
+                  mock.patch.object(home, "run") as run,
+                  mock.patch.object(home, "manage") as manage):
+                home.change_policy("dns")
+                run.assert_not_called()
+                manage.assert_called_once_with("check")
+
     def test_lab_policies(self):
         pairs = set()
         for path, data in home_policy.files().items():

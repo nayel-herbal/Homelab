@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 
 import lab
 import home_policy
+import check_dns
 
 NAME = "homelab-home"
 STATE = Path.home() / ".local/share/HomelabV1-Home"
@@ -62,6 +63,29 @@ def validate():
     print(f"qemu:///system  {NET}  {BRIDGE}  {GUEST}  {NAME}", flush=True)
 
 
+def has_dns(root):
+    domain = root.find("domain")
+    if domain is None:
+        if root.findall("dns/host"):
+            raise SystemExit("Unexpected DNS records without local domain")
+        return False
+    records = {(n.text, h.get("ip")) for h in root.findall("dns/host") for n in h.findall("hostname")}
+    expected = {(f"{k}.{home_policy.DOMAIN}", v) for k, v in home_policy.RECORDS.items()}
+    if (domain.get("name") != home_policy.DOMAIN or domain.get("localOnly") != "yes"
+            or domain.get("register", "no") != "no" or records != expected):
+        raise SystemExit("Unexpected lab domain or DNS records")
+    return True
+
+
+def check_dns_guards():
+    for flags, scope in (([], "active"), (["--permanent"], "permanent")):
+        listing = lab.output(["firewall-cmd", *flags, "--direct", "--get-all-rules"])
+        rules = {tuple(shlex.split(line)) for line in listing.splitlines()}
+        if not rules.issuperset(home_policy.guard_rules()):
+            raise SystemExit(f"Missing {scope} lab DNS protection")
+    print("PASS  active and permanent DNS guards")
+
+
 def check_network(root, filtered=False):
     ip = root.find("ip")
     bridge = root.find("bridge")
@@ -99,6 +123,8 @@ def network(create=False):
     saved = ET.fromstring(lab.output(READ + ["net-dumpxml", NET, "--inactive"]))
     filtered = saved.find("bridge").get("zone") == home_policy.ZONE
     check_network(saved, filtered)
+    if has_dns(saved):
+        check_dns_guards()
     if create:
         commands = []
         if NET not in lab.output(READ + ["net-list", "--name"]).splitlines():
@@ -109,7 +135,10 @@ def network(create=False):
             run(*VIRSH, "; ".join(commands))
     if NET not in lab.output(READ + ["net-list", "--persistent", "--autostart", "--name"]).splitlines():
         raise SystemExit("Expected an active persistent network with autostart")
-    check_network(ET.fromstring(lab.output(READ + ["net-dumpxml", NET])), filtered)
+    active_xml = ET.fromstring(lab.output(READ + ["net-dumpxml", NET]))
+    check_network(active_xml, filtered)
+    if has_dns(saved) != has_dns(active_xml):
+        raise SystemExit("Persistent and live DNS settings differ")
     if lab.output(["firewall-cmd", "--get-zone-of-interface", BRIDGE]) != saved.find("bridge").get("zone"):
         raise SystemExit("Wrong firewall zone on the private bridge")
     if json.loads(lab.output(["ip", "-j", "route", "get", str(GUEST.ip)]))[0]["dev"] != BRIDGE:
@@ -198,6 +227,13 @@ def manage(action):
 
 
 def check_flows(ssh):
+    if has_dns(ET.fromstring(lab.output(READ + ["net-dumpxml", NET]))):
+        args = ["allow", "10.77.10.1", home_policy.DOMAIN]
+        args.extend(f"{label}={address}" for label, address in home_policy.RECORDS.items())
+        with (lab.VM / "check_dns.py").open() as checks:
+            subprocess.run(ssh + ["python3 -", *args], stdin=checks, check=True, timeout=30)
+        check_dns.probe("deny", "10.77.10.1", home_policy.DOMAIN)
+        socket.getaddrinfo("deb.debian.org", 443)
     check_inbound(ssh)
     with socket.socket() as listener:
         listener.bind(("10.77.10.1", 0))
@@ -230,10 +266,14 @@ def change_policy(action):
     helper = ["pkexec", "/usr/bin/python3", "-I", str(lab.VM / "home_policy.py")]
     active = ET.fromstring(lab.output(READ + ["net-dumpxml", NET]))
     filtered = active.find("bridge").get("zone") == home_policy.ZONE
-    if filtered == (action == "filter"):
-        manage("up")
+    dns_action = action in ("dns", "dns-off")
+    if dns_action and not filtered:
+        raise SystemExit("Run make home-filter first.")
+    unchanged = has_dns(active) == (action == "dns") if dns_action else filtered == (action == "filter")
+    if unchanged:
+        manage("check" if dns_action else "up")
         return
-    if action == "filter":
+    if action in ("filter", "dns"):
         manage("check")
     run(*helper, action, instance)
     try:
@@ -241,16 +281,32 @@ def change_policy(action):
         run("curl", "--noproxy", "*", "-4fsSI", "--max-time", "10",
             "-o", "/dev/null", "https://deb.debian.org/debian/")
     except (Exception, SystemExit, KeyboardInterrupt):
-        if action == "filter":
-            print("Validation failed. Restoring isolated network.", flush=True)
-            run(*helper, "isolate", instance)
+        if action in ("filter", "dns"):
+            print("Validation failed. Restoring previous network.", flush=True)
+            run(*helper, "dns-off" if dns_action else "isolate", instance)
             manage("up")
         raise
 
 
+def test_dns_isolation():
+    if not has_dns(ET.fromstring(lab.output(READ + ["net-dumpxml", NET]))):
+        raise SystemExit("Run make home-dns first.")
+    manage("check")
+    if lab.running():
+        lab.wait_for_ssh()
+        with (lab.VM / "check_dns.py").open() as checks:
+            subprocess.run(lab.ssh_command() + ["python3 - deny 10.77.10.1", home_policy.DOMAIN],
+                           stdin=checks, check=True, timeout=15)
+        print("PASS  session guest cannot query the private resolver")
+    else:
+        print("SKIP  session guest is stopped")
+    run("pkexec", "/usr/bin/python3", "-I", str(lab.VM / "home_policy.py"), "dns-test")
+    print("PASS  separate network namespace cannot query the private resolver")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["plan", "network", "up", "check", "stop", "filter", "isolate", "deploy"])
+    parser.add_argument("action", choices=["plan", "network", "up", "check", "stop", "filter", "isolate", "deploy", "dns", "dns-off", "dns-test"])
     action = parser.parse_args().action
     validate()
     if action == "plan":
@@ -264,7 +320,9 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX)
         if action == "network":
             network(create=True)
-        elif action in ("filter", "isolate"):
+        elif action == "dns-test":
+            test_dns_isolation()
+        elif action in ("filter", "isolate", "dns", "dns-off"):
             change_policy(action)
         else:
             manage(action)
