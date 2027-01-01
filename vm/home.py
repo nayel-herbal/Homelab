@@ -48,11 +48,12 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
-def domain(instance):
+def domain(instance, filtered=False):
     folder = IMAGES / str(uuid.UUID(instance))
     return Template((lab.VM / "home-domain.xml").read_text()).substitute(
         name=NAME, instance_id=instance, disk=folder / "debian.qcow2",
-        seed=folder / "seed.iso", network=NET, mac=MAC)
+        seed=folder / "seed.iso", network=NET, mac=MAC,
+        profile="homelab-filtered" if filtered else "homelab-isolated")
 
 
 def validate():
@@ -165,7 +166,7 @@ def network(create=False):
     return filtered
 
 
-def start():
+def start(filtered):
     marker = STATE / "installed"
     if not marker.exists():
         instance = lab.prepare_seed(STATE, NAME, CONFIG)
@@ -189,7 +190,7 @@ def start():
     if instance != (STATE / "instance-id").read_text().strip():
         raise SystemExit("Inconsistent home VM identity")
     xml = STATE / "domain.xml"
-    xml.write_text(domain(instance))
+    xml.write_text(domain(instance, filtered))
     run(*VIRSH, "create", xml, "--validate")
 
 
@@ -204,7 +205,7 @@ def manage(action):
             return
         if action != "up":
             raise SystemExit("Run make home-up first.")
-        start()
+        start(filtered)
     instance = (STATE / "instance-id").read_text().strip()
     if lab.output(READ + ["domuuid", NAME]) != instance:
         raise SystemExit("Unrelated domain. Refusing to proceed.")
@@ -220,7 +221,9 @@ def manage(action):
         return
     run(*ssh, "cloud-init status --wait && ip -4 -br addr && test -z \"$(ip -6 route show default)\"")
     if not filtered:
-        run(*ssh, 'test -z "$(ip -4 route show default)"')
+        run(*ssh, 'test -z "$(ip -4 route show default)" && '
+            'test ! -e /run/systemd/network/10-netplan-lab0.network.d/50-homelab.conf && '
+            '! resolvectl dns lab0 | grep -Fq 10.77.10.1')
         print("PASS  isolated candidate, no default route")
         return
     if action in ("grafana", "https-check"):
@@ -233,9 +236,15 @@ def manage(action):
         check_ports(ssh)
         home_browser.open_grafana(STATE, ssh, "headless")
     if action == "up":
-        run(*ssh, "sudo ip route replace default via 10.77.10.1 dev lab0 && "
-            "sudo resolvectl dns lab0 10.77.10.1 && sudo resolvectl domain lab0 '~.'")
-    run(*ssh, "ip route show default | grep -q '^default via 10.77.10.1 dev lab0'")
+        with (lab.VM / "home-network-boot.sh").open() as setup:
+            subprocess.run(ssh + ["sudo sh -se"], stdin=setup, check=True)
+        # Bootstrap only the first boot, when networkd has already started.
+        run(*ssh, "if ! test -e /run/systemd/network/10-netplan-lab0.network.d/50-homelab.conf; then "
+            "sudo ip route replace default via 10.77.10.1 dev lab0 && "
+            "sudo resolvectl dns lab0 10.77.10.1 && sudo resolvectl domain lab0 '~.'; fi")
+    run(*ssh, "ip -4 route show default | grep -q '^default via 10[.]77[.]10[.]1 dev lab0' && "
+        "resolvectl dns lab0 | grep -Eq ': 10[.]77[.]10[.]1$' && "
+        "resolvectl domain lab0 | grep -Fq ': ~.'")
     check_flows(ssh)
     if action == "deploy":
         if not has_dns(ET.fromstring(lab.output(READ + ["net-dumpxml", NET]))):

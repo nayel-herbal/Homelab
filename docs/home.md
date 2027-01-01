@@ -59,11 +59,30 @@ The special-use exclusions cover the home LAN, other private networks and
 shared IPv4 space. There is no guest IPv6 default route. Use the private DNS step below to
 add local records to the forwarder. There is no inbound port forwarding.
 
-The network and firewall configuration persist. The guest route and DNS
-settings are applied at runtime by `make home-up` after the firewall checks.
-Use that command again after a guest reboot. The guest starts manually after
-a Fedora reboot. Run `make home-check` to repeat the checks without changing
-the profile. Tests use a real HTTPS connection, DNS queries and temporary
+After checking the saved and live network, bridge and firewall policies,
+the launcher puts the selected profile in the VM's SMBIOS serial number.
+On the first filtered startup, `make home-up` installs
+`homelab-network-profile.service` in Debian. The service runs before
+systemd-networkd. Only the `homelab-filtered` marker enables the runtime
+drop-in for Netplan's lab0 network. It sets the default gateway and DNS
+server to 10.77.10.1 and the DNS routing domain to `~.`. A missing marker
+or the isolated profile leaves the base static address alone. The drop-in
+lives in /run and disappears at shutdown.
+
+For an existing running VM, use `make home-up` once to install the unit,
+then `make home-stop` and, after shutdown, `make home-up` to refresh SMBIOS.
+After a Debian reboot, use `make home-check` directly to verify persistence.
+Run `make home-docker-check` and `make home-https-check` after the services
+are ready. After a Fedora reboot the transient VM still needs a manual
+`make home-up`.
+
+To check idempotence, repeat `make home-up` twice on the running filtered
+guest. Compare the unit and profile hashes and timestamps, systemd invocation
+IDs, lab0 routes and DNS settings, iptables rules and container IDs before
+and after each run. Expect no changes. Repeat `make home-wg-check` with
+no permanent peer and `make check` if the session VM is running.
+
+Tests use a real HTTPS connection, DNS queries and temporary
 listeners on both ends. The LAN test assumes a gateway at 192.168.1.254.
 A timeout alone cannot establish which device dropped a packet.
 
@@ -285,6 +304,8 @@ directory private (0700, files 0600). The database can contain sensitive
 information. These are local, unencrypted archives. Do not commit them.
 The standalone admin password, CA and WireGuard keys are excluded. Copy
 to protected independent storage separately for disaster recovery.
+A future improvement is to encrypt backups, keep the recovery key separately
+and test decryption on a clean host.
 A failed run can leave a private `.prepare-*` directory. Only use completed
 timestamped directories. Checksums detect corruption, not malicious changes.
 

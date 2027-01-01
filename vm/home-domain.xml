@@ -3,9 +3,15 @@
   <uuid>$instance_id</uuid>
   <memory unit="MiB">2048</memory>
   <vcpu>2</vcpu>
+  <sysinfo type="smbios">
+    <system>
+      <entry name="serial">$profile</entry>
+    </system>
+  </sysinfo>
   <os>
     <type arch="x86_64" machine="q35">hvm</type>
     <boot dev="hd"/>
+    <smbios mode="sysinfo"/>
   </os>
   <features>
     <acpi/>
