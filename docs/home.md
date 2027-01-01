@@ -153,14 +153,35 @@ deprecated. Preserve the loopback test when migrating those rules.
 - `make home-dns-off` returns to filtered egress with ordinary DNS forwarding.
   This restarts the home guest. Use `make home-isolate` for full isolation.
 
-### Future WireGuard access
+### LAN WireGuard test on Fedora
 
-Keep the private DNS endpoint at 10.77.10.1. Route that address and the
-private proxy through the tunnel. Configure split DNS on authorized clients
-for `lab.home.arpa` only. Before enabling VPN DNS, update both the early drop
-rules and the firewalld host policy to allow only the approved peer addresses
-on wg0 for UDP/TCP 53. Keep the existing lab restrictions. Verify positive
-answers through the tunnel and repeat the outside tests with it disconnected.
+With the filtered home network and private HTTPS running, install
+`wireguard-tools` on Fedora. Run `make home-wg-setup WG_PORT=41820`
+to configure the LAN listener (default UDP 41820, allowed range 1025–65535).
+This enables wg-quick@wg0 and home-wg-dns, reloads firewalld when its
+managed zone or policies change and installs
+nftables rules for enp5s0 on 192.168.1.0/24. Keep the server key under
+/etc/wireguard. Reapply the setup if libvirt recreates its NAT chains.
+The setup refuses an existing peer. No router changes are required.
+
+Repeat the setup with the same port before enrolling any peer. Expect
+`WireGuard unchanged` and unchanged systemd invocation IDs for wg-quick@wg0,
+home-wg-dns and firewalld. Compare key and configuration hashes privately,
+file timestamps, addresses and rules without packet counters. No service
+should restart. The expected nftables rules are compiled in a temporary
+network namespace. The check never prints private keys.
+
+Run `make home-wg-check` with the updated Nginx allowlist. It adds a
+temporary peer (10.77.20.2), moves its WireGuard interface into a network
+namespace and keeps the UDP socket on Fedora. Packets reach Fedora's LAN
+address locally. A second device is still needed to verify physical LAN
+ingress. The check removes the peer and its key on exit.
+
+The VPN DNS server at 10.77.20.1 serves the private records from
+`vm/home_policy.py` without upstream forwarding. The libvirt resolver at
+10.77.10.1 remains guest-only. The peer can ping the tunnel gateway and
+reach Nginx at 10.77.10.10:443 with its original source address. The test
+routes forbidden destinations into the tunnel to exercise the server rules.
 
 ## Private Grafana over HTTPS
 
@@ -206,10 +227,7 @@ the school profile unchanged. HTTP still serves the two health routes.
 
 ### Future VPN clients
 
-Keep the same URL and certificate. Install only the public CA certificate
-on approved clients after verifying its fingerprint out of band. Route the
-lab DNS and HTTPS destinations through WireGuard. Preserve peer source
-addresses when routing. Restrict forwarding and the Nginx allowlist to
-approved peers. The current libvirt NAT network blocks unsolicited inbound
-forwarding, so verify its rules as well as firewalld before enabling access.
-Repeat the tests from an external client with the tunnel on and off.
+Enroll a separate device before testing physical LAN access. Use its own
+key, route 10.77.20.1/32 and 10.77.10.10/32, and send only lab.home.arpa
+DNS queries to 10.77.20.1. Verify the public CA fingerprint out of band.
+Check Grafana with the tunnel on and off. Internet access remains disabled.

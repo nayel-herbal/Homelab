@@ -168,8 +168,15 @@ def check_reload():
         live = output("firewall-cmd", flag)
         live = re.sub(r" \((?:active|disabled)\)|, active(?=\))", "", live)
         def rules(text):
-            return tuple(line.rstrip() for line in text.splitlines()
-                          if not line.strip().startswith("interfaces:"))
+            lines = [line.rstrip() for line in text.splitlines()
+                     if not line.strip().startswith("interfaces:")]
+            # firewalld can swap these independent wg0 accepts on reload.
+            for i, line in enumerate(lines[:-1]):
+                pair = lines[i:i+2]
+                if all(rule.strip().startswith('rule family="ipv4" source address="10.77.20.2" ')
+                       and rule.endswith(" accept") for rule in pair):
+                    lines[i:i+2] = sorted(pair)
+            return tuple(lines)
         if rules(saved) != rules(live):
             raise RuntimeError(f"Runtime-only firewall {kind} detected. Refusing reload.")
 

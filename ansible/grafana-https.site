@@ -18,9 +18,9 @@ server {
     ssl_certificate_key /etc/homelab-tls/grafana.key;
     ssl_protocols TLSv1.2 TLSv1.3;
 
-    # SSH forwards arrive from the guest itself. Add VPN peers only after
-    # their routing and host firewall policies have been verified.
+    # Guest-local SSH forwarding and the routed WireGuard peer.
     allow 10.77.10.10;
+    allow 10.77.20.2;
     deny all;
 
     location / {

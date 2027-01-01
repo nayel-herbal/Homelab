@@ -1,0 +1,20 @@
+# Loaded before wg0 listens. The local test peer uses the host LAN address.
+table inet homelab_wg {
+    chain input {
+        type filter hook input priority -110; policy accept;
+        iifname "enp5s0" ip saddr 192.168.1.0/24 udp dport $port accept
+        iifname "lo" ip saddr 192.168.1.0/24 ip daddr 192.168.1.0/24 udp dport $port accept
+        udp dport $port counter drop
+        iifname != "wg0" ip daddr 10.77.20.1 counter drop
+        iifname "wg0" ip saddr 10.77.20.2 ip daddr 10.77.20.1 icmp type echo-request accept
+        iifname "wg0" ip saddr 10.77.20.2 ip daddr 10.77.20.1 meta l4proto { tcp, udp } th dport 53 accept
+        iifname "wg0" counter drop
+    }
+    chain forward {
+        type filter hook forward priority -110; policy accept;
+        iifname "wg0" oifname "virbr-lab" ip saddr 10.77.20.2 ip daddr 10.77.10.10 tcp dport 443 accept
+        iifname "virbr-lab" oifname "wg0" ip saddr 10.77.10.10 ip daddr 10.77.20.2 tcp sport 443 ct state established accept
+        iifname "wg0" counter drop
+        oifname "wg0" counter drop
+    }
+}

@@ -22,6 +22,8 @@ help:
 	@echo "make home-filter   Enable filtered egress and test the home guest"
 	@echo "make home-isolate  Restore the isolated home network"
 	@echo "make home-check    Verify the selected home network profile"
+	@echo "make home-wg-setup Configure Fedora WireGuard on the LAN (WG_PORT=41820)"
+	@echo "make home-wg-check Test the Fedora tunnel with a temporary local client"
 
 doctor up deploy check vpn-test ssh grafana stop:
 	@python3 vm/lab.py $@
@@ -30,3 +32,11 @@ doctor up deploy check vpn-test ssh grafana stop:
 .PHONY: home-plan home-network home-up home-check home-stop home-filter home-isolate home-deploy home-dns home-dns-off home-dns-test home-grafana home-https-check home-ssh home-docker-check
 home-plan home-network home-up home-check home-stop home-filter home-isolate home-deploy home-dns home-dns-off home-dns-test home-grafana home-https-check home-ssh home-docker-check:
 	@python3 vm/home.py $(@:home-%=%)
+
+WG_PORT ?= 41820
+.PHONY: home-wg-setup home-wg-check
+home-wg-setup:
+	@pkexec /usr/bin/bash "$(CURDIR)/vm/home-wg-setup.sh" "$(WG_PORT)"
+
+home-wg-check:
+	@pkexec /usr/bin/bash "$(CURDIR)/vm/home-wg-check.sh" "$(HOME)/.local/share/HomelabV1-Home/pki/ca.crt"

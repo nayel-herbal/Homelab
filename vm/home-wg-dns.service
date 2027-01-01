@@ -1,0 +1,16 @@
+[Unit]
+Description=Homelab private DNS for the WireGuard peer
+BindsTo=wg-quick@wg0.service
+After=wg-quick@wg0.service
+PartOf=wg-quick@wg0.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/dnsmasq --keep-in-foreground --conf-file=/etc/wireguard/homelab/dns.conf --pid-file=
+Restart=on-failure
+ProtectHome=true
+ProtectSystem=strict
+PrivateTmp=true
+
+[Install]
+WantedBy=wg-quick@wg0.service
