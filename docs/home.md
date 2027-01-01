@@ -80,7 +80,7 @@ and use `make home-network` then `make home-up` to resume the saved profile.
 
 ## Provision the home guest
 
-Run `make home-deploy` with the filtered guest running. The command checks
+Run `make home-dns` first, then `make home-deploy` with the filtered guest running. The command checks
 the network, verifies the guest identity and runs the same Ansible playbook as
 the session profile over SSH to 10.77.10.10. The Debian image uses HTTPS for
 both APT mirrors. Keep outbound HTTP blocked. The playbook tests Nginx and
@@ -105,7 +105,7 @@ or package is installed. Libvirt manages dnsmasq on 10.77.10.1.
 | grafana.lab.home.arpa | 10.77.10.10 |
 
 Only the Debian guest is allowed to query this server at present. The Grafana
-name points to the future HTTPS proxy. Adding a name opens no service ports.
+name points to the private HTTPS proxy. Adding a name opens no service ports.
 The zone is local to dnsmasq. Unknown names return NXDOMAIN. Fedora keeps its
 usual DNS servers and does not register this suffix with systemd-resolved.
 QEMU session networking can relay requests through Fedora. Two firewalld
@@ -132,3 +132,55 @@ for `lab.home.arpa` only. Before enabling VPN DNS, update both the early drop
 rules and the firewalld host policy to allow only the approved peer addresses
 on wg0 for UDP/TCP 53. Keep the existing lab restrictions. Verify positive
 answers through the tunnel and repeat the outside tests with it disconnected.
+
+## Private Grafana over HTTPS
+
+On Fedora, run `make home-grafana` in a graphical session. Leave the terminal
+open while using [Grafana](https://grafana.lab.home.arpa/). Closing that Firefox
+instance removes its temporary profile and closes the tunnel. A normal browser
+profile has neither the lab DNS route nor the private trust anchor.
+
+Use the home VM's `admin` account. For initial access, run `make home-ssh` in
+a private terminal and read `sudo cat /etc/homelab-monitoring/grafana-admin`
+inside Debian. Keep this value out of Git, logs and chat. The checks expect
+the stored credential to match the current Grafana password.
+
+The launcher needs OpenSSH, curl, Firefox and the NSS `certutil` tool from
+Fedora's `nss-tools` package. It also checks
+`~/.local/share/HomelabV1-Home/bin/certutil` for a user-local copy.
+An ephemeral loopback CONNECT proxy accepts only grafana.lab.home.arpa:443.
+SSH forwards this destination through a private Unix socket. Debian resolves
+the private name. Firefox verifies Nginx's certificate end to end using the
+private CA in the temporary profile. The launcher leaves the host DNS,
+system trust and ordinary Firefox profiles untouched.
+
+Nginx listens on 10.77.10.10:443. Its address allowlist accepts guest-local
+connections from the SSH forward. The host firewall still denies direct
+connections to 443. The application stays on 127.0.0.1:3000 with anonymous
+access disabled and secure session cookies. The home Compose override leaves
+the school profile unchanged. HTTP still serves the two health routes.
+
+### Keys, validation and renewal
+
+- Fedora stores the CA key at `~/.local/share/HomelabV1-Home/pki/ca.key`
+  with mode 0600. Protect its backup separately. The CA is limited to the
+  lab DNS namespace and cannot sign subordinate CAs under its path constraint.
+- The server key is created in Debian at `/etc/homelab-tls/grafana.key`,
+  owned by root with mode 0600. Only its CSR travels to Fedora. The deployment
+  archive receives the public `ca.crt` and `grafana.crt` files.
+- Run `make home-deploy` before expiry. It renews the 90-day certificate
+  when fewer than 21 days remain or the guest key changes. There is no timer.
+  A changed certificate causes an Nginx configuration check and reload.
+- Run `make home-https-check` for TLS, login, dashboard, Grafana Live, logout,
+  a headless Firefox login-page check and the network tests. These checks use
+  the default Debian Nginx access log to confirm the Firefox request.
+
+### Future VPN clients
+
+Keep the same URL and certificate. Install only the public CA certificate
+on approved clients after verifying its fingerprint out of band. Route the
+lab DNS and HTTPS destinations through WireGuard. Preserve peer source
+addresses when routing. Restrict forwarding and the Nginx allowlist to
+approved peers. The current libvirt NAT network blocks unsolicited inbound
+forwarding, so verify its rules as well as firewalld before enabling access.
+Repeat the tests from an external client with the tunnel on and off.

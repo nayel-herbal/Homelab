@@ -1,5 +1,6 @@
 """Opt-in Fedora staging VM. Requires access to the system libvirt connection."""
 import argparse
+import concurrent.futures
 import fcntl
 import ipaddress
 import json
@@ -16,6 +17,8 @@ import xml.etree.ElementTree as ET
 
 import lab
 import home_policy
+import home_tls
+import home_browser
 import check_dns
 
 NAME = "homelab-home"
@@ -193,7 +196,7 @@ def start():
 def manage(action):
     if action != "stop":
         filtered = network()
-        if action == "deploy" and not filtered:
+        if action in ("deploy", "grafana", "https-check") and not filtered:
             raise SystemExit("Run make home-filter before deployment.")
     names = lab.output(READ + ["list", "--all", "--name"]).splitlines()
     if NAME not in names:
@@ -210,20 +213,51 @@ def manage(action):
         return
     ssh = lab.ssh_command(str(GUEST.ip), 22, STATE)
     lab.wait_for_ssh(ssh, instance)
+    if action == "ssh":
+        return ssh
     run(*ssh, "cloud-init status --wait && ip -4 -br addr && test -z \"$(ip -6 route show default)\"")
     if not filtered:
         run(*ssh, 'test -z "$(ip -4 route show default)"')
         print("PASS  isolated candidate, no default route")
         return
+    if action in ("grafana", "https-check"):
+        if not has_dns(ET.fromstring(lab.output(READ + ["net-dumpxml", NET]))):
+            raise SystemExit("Run make home-dns and make home-deploy first.")
+        if action == "grafana":
+            return ssh
+        with (lab.PROJECT / "ansible/check_https.py").open() as checks:
+            subprocess.run(ssh + ["sudo python3 -"], stdin=checks, check=True, timeout=60)
+        check_ports(ssh)
+        home_browser.open_grafana(STATE, ssh, "headless")
     if action == "up":
         run(*ssh, "sudo ip route replace default via 10.77.10.1 dev lab0 && "
             "sudo resolvectl dns lab0 10.77.10.1 && sudo resolvectl domain lab0 '~.'")
     run(*ssh, "ip route show default | grep -q '^default via 10.77.10.1 dev lab0'")
     check_flows(ssh)
     if action == "deploy":
-        lab.deploy(ssh, instance)
+        if not has_dns(ET.fromstring(lab.output(READ + ["net-dumpxml", NET]))):
+            raise SystemExit("Run make home-dns before deploying private HTTPS.")
+        pki = home_tls.issue(STATE, ssh)
+        lab.deploy(ssh, instance, pki)
         network()
         check_flows(ssh)
+        check_ports(ssh)
+        home_browser.open_grafana(STATE, ssh, "check")
+
+
+def check_ports(ssh):
+    def blocked(port):
+        try:
+            with socket.create_connection((str(GUEST.ip), port), timeout=3):
+                raise SystemExit(f"Unexpected direct access to {port}")
+        except TimeoutError:
+            pass
+
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        list(pool.map(blocked, (80, 443, 3000, 9090, 9100)))
+    run(*ssh, "sudo test ! -e /etc/homelab-tls/ca.key && "
+        "test \"$(sudo stat -c '%a:%U' /etc/homelab-tls/grafana.key)\" = 600:root")
+    print("PASS  guest key permissions and direct HTTP, HTTPS and monitoring port denials")
 
 
 def check_flows(ssh):
@@ -306,7 +340,7 @@ def test_dns_isolation():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["plan", "network", "up", "check", "stop", "filter", "isolate", "deploy", "dns", "dns-off", "dns-test"])
+    parser.add_argument("action", choices=["plan", "network", "up", "check", "stop", "filter", "isolate", "deploy", "dns", "dns-off", "dns-test", "grafana", "https-check", "ssh"])
     action = parser.parse_args().action
     validate()
     if action == "plan":
@@ -325,7 +359,12 @@ def main():
         elif action in ("filter", "isolate", "dns", "dns-off"):
             change_policy(action)
         else:
-            manage(action)
+            ssh = manage(action)
+    # Interactive sessions must not hold the deployment lock.
+    if action == "grafana":
+        home_browser.open_grafana(STATE, ssh)
+    elif action == "ssh":
+        run(*ssh)
 
 
 if __name__ == "__main__":

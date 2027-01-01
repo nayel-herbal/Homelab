@@ -217,7 +217,7 @@ def wait_for_ssh(command=None, expected=None):
                      "Check the guest serial console in the selected libvirt profile.")
 
 
-def deploy(ssh=None, expected=None):
+def deploy(ssh=None, expected=None, pki=None):
     ssh = ssh or ssh_command()
     wait_for_ssh(ssh, expected)
     print("Running Ansible inside Debian...", flush=True)
@@ -225,7 +225,10 @@ def deploy(ssh=None, expected=None):
              "check_metrics.py", "check_prometheus.py", "check_grafana.py",
              "grafana/datasources/prometheus.yaml", "grafana/dashboards/provider.yaml",
              "grafana/panels/homelab.json")
-    payload = subprocess.check_output(["tar", "-C", PROJECT / "ansible", "-cf", "-", *files])
+    archive = ["tar", "-C", PROJECT / "ansible", "-cf", "-", *files]
+    if pki:
+        archive.extend(["grafana-https.site", "check_https.py", "-C", pki, "ca.crt", "grafana.crt"])
+    payload = subprocess.check_output(archive)
     command = """set -eu
     cloud-init status --wait
     work=$(mktemp -d)
@@ -235,7 +238,12 @@ def deploy(ssh=None, expected=None):
         sudo apt-get -o Acquire::Retries=3 update
         sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends ansible-core
     fi
-    sudo ansible-playbook -i localhost, -c local "$work/site.yml"
+    if [ -f "$work/grafana.crt" ]; then
+        sudo ansible-playbook -i localhost, -c local "$work/site.yml" -e home_https=true
+        sudo python3 "$work/check_https.py"
+    else
+        sudo ansible-playbook -i localhost, -c local "$work/site.yml"
+    fi
     """
     subprocess.run(ssh + [command], input=payload, check=True)
 

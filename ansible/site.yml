@@ -59,6 +59,26 @@
         force: true
       notify: Reload Nginx
 
+    - name: Configure private Grafana HTTPS on the home guest
+      when: home_https | default(false) | bool
+      block:
+        - name: Install public certificates alongside the guest-only server key
+          ansible.builtin.copy:
+            src: "{{ item }}"
+            dest: "/etc/homelab-tls/{{ item }}"
+            mode: '0644'
+          loop:
+            - ca.crt
+            - grafana.crt
+          notify: Reload Nginx
+
+        - name: Install the private TLS reverse proxy
+          ansible.builtin.copy:
+            src: grafana-https.site
+            dest: /etc/nginx/conf.d/homelab-https.conf
+            mode: '0644'
+          notify: Reload Nginx
+
     - name: Validate the complete Nginx configuration
       ansible.builtin.command: nginx -t
       changed_when: false
@@ -98,6 +118,18 @@
         - /opt/homelab-monitoring/grafana/datasources
         - /opt/homelab-monitoring/grafana/dashboards
         - /opt/homelab-monitoring/grafana/panels
+
+    - name: Set the external URL and require secure Grafana cookies on the home guest
+      ansible.builtin.copy:
+        dest: /opt/homelab-monitoring/compose.override.yaml
+        mode: '0644'
+        content: |
+          services:
+            grafana:
+              environment:
+                GF_SERVER_ROOT_URL: "https://grafana.lab.home.arpa/"
+                GF_SECURITY_COOKIE_SECURE: "true"
+      when: home_https | default(false) | bool
 
     - name: Validate the Compose file before installing it
       ansible.builtin.copy:

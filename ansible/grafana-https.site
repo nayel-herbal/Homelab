@@ -1,0 +1,39 @@
+map $http_upgrade $grafana_connection {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 10.77.10.10:443 ssl default_server;
+    ssl_reject_handshake on;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    return 444;
+}
+
+server {
+    listen 10.77.10.10:443 ssl;
+    server_name grafana.lab.home.arpa;
+    server_tokens off;
+    ssl_certificate /etc/homelab-tls/grafana.crt;
+    ssl_certificate_key /etc/homelab-tls/grafana.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    # SSH forwards arrive from the guest itself. Add VPN peers only after
+    # their routing and host firewall policies have been verified.
+    allow 10.77.10.10;
+    deny all;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host grafana.lab.home.arpa;
+        proxy_set_header X-Forwarded-Host grafana.lab.home.arpa;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Port 443;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $grafana_connection;
+        proxy_read_timeout 1h;
+    }
+}

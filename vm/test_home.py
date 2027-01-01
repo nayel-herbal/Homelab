@@ -8,6 +8,9 @@ import xml.etree.ElementTree as ET
 
 import home
 import home_policy
+import home_tls
+import subprocess
+import sys
 import lab
 
 
@@ -128,6 +131,33 @@ class Profiles(unittest.TestCase):
             lab.deploy(ssh, instance)
             wait.assert_called_once_with(ssh, instance)
             self.assertEqual(run.call_args.args[0][:-1], ssh)
+
+    def test_certificate_reuse_and_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            home_tls.openssl("req", "-new", "-nodes", "-newkey", "ec",
+                             "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                             "-keyout", state / "test.key", "-out", state / "test.csr",
+                             "-subj", "/CN=ignored")
+            fake_ssh = [sys.executable, "-c", "import sys; print(open(sys.argv[1]).read())",
+                        str(state / "test.csr")]
+            pki = home_tls.issue(state, fake_ssh)
+            cert = (pki / "grafana.crt").read_bytes()
+            home_tls.issue(state, fake_ssh)
+            self.assertEqual(cert, (pki / "grafana.crt").read_bytes())
+            self.assertEqual((pki / "ca.key").stat().st_mode & 0o777, 0o600)
+            result = subprocess.run(["openssl", "verify", "-CAfile", pki / "ca.crt",
+                                     "-verify_hostname", "wrong.lab.home.arpa",
+                                     pki / "grafana.crt"], capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_tls_archive_only_includes_public_certificates(self):
+        with (mock.patch.object(lab, "wait_for_ssh"),
+              mock.patch.object(lab.subprocess, "check_output", return_value=b"archive") as archive,
+              mock.patch.object(lab.subprocess, "run")):
+            lab.deploy(["ssh", "test"], "instance", Path("/test/pki"))
+            self.assertEqual(archive.call_args.args[0][-3:],
+                             [Path("/test/pki"), "ca.crt", "grafana.crt"])
 
     def test_cloud_init(self):
         with tempfile.TemporaryDirectory() as tmp:

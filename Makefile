@@ -14,6 +14,9 @@ help:
 	@echo "make home-dns      Configure and test lab.home.arpa"
 	@echo "make home-dns-test Check DNS from the lab, session guest and a temporary network"
 	@echo "make home-dns-off  Remove the private zone and keep filtered egress"
+	@echo "make home-ssh      Open the home guest shell"
+	@echo "make home-https-check Verify TLS, Grafana login and network isolation"
+	@echo "make home-grafana  Open private Grafana in a dedicated Firefox profile"
 	@echo "make home-deploy   Test filtering, deploy Ansible in the home VM and retest"
 	@echo "make home-filter   Enable filtered egress and test the home guest"
 	@echo "make home-isolate  Restore the isolated home network"
@@ -23,6 +26,6 @@ doctor up deploy check vpn-test ssh grafana stop:
 	@python3 vm/lab.py $@
 
 # Explicit Fedora home profile. Keep the default targets unprivileged.
-.PHONY: home-plan home-network home-up home-check home-stop home-filter home-isolate home-deploy home-dns home-dns-off home-dns-test
-home-plan home-network home-up home-check home-stop home-filter home-isolate home-deploy home-dns home-dns-off home-dns-test:
+.PHONY: home-plan home-network home-up home-check home-stop home-filter home-isolate home-deploy home-dns home-dns-off home-dns-test home-grafana home-https-check home-ssh
+home-plan home-network home-up home-check home-stop home-filter home-isolate home-deploy home-dns home-dns-off home-dns-test home-grafana home-https-check home-ssh:
 	@python3 vm/home.py $(@:home-%=%)
