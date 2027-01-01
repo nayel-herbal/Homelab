@@ -143,11 +143,11 @@ def doctor():
     return False
 
 
-def create_disk():
-    if DISK.exists():
+def create_disk(disk=DISK):
+    if disk.exists():
         return
     print(f"Downloading Debian 13 build {BUILD} (417 MiB)", flush=True)
-    with tempfile.TemporaryDirectory(dir=STATE) as folder:
+    with tempfile.TemporaryDirectory(dir=disk.parent) as folder:
         image = Path(folder) / IMAGE
         subprocess.run(["curl", "--fail", "--location", "--proto", "=https", "--retry", "3",
                         "--connect-timeout", "20", "--progress-bar", "-o", image, URL], check=True)
@@ -156,44 +156,57 @@ def create_disk():
         if digest != SHA512:
             raise SystemExit("Debian image checksum mismatch. The download was discarded.")
         subprocess.run(["qemu-img", "resize", "-f", "qcow2", image, "20G"], check=True)
-        image.rename(DISK)
+        image.rename(disk)
+
+
+def prepare_seed(state, name, network=None):
+    identity = state / "instance-id"
+    key = state / "id_ed25519"
+    seed = state / "seed.iso"
+    if not identity.exists():
+        identity.write_text(str(uuid.uuid4()))
+    instance = identity.read_text().strip()
+    if not key.exists():
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name,
+                        "-f", key], check=True)
+    if not seed.exists():
+        public_key = output(["ssh-keygen", "-y", "-P", "", "-f", key])
+        config = Template((VM / "user-data").read_text()).substitute(
+            public_key=public_key, instance_id=instance, hostname=name)
+        with tempfile.TemporaryDirectory(dir=state) as folder:
+            seed_dir = Path(folder)
+            (seed_dir / "user-data").write_text(config)
+            (seed_dir / "meta-data").write_text(f"instance-id: {instance}\nlocal-hostname: {name}\n")
+            files = ["user-data", "meta-data"]
+            if network:
+                (seed_dir / "network-config").write_text(network)
+                files.append("network-config")
+            subprocess.run([iso_writer(), "-quiet", "-o", "seed.iso", "-V", "cidata",
+                            "-J", "-R", *files], cwd=folder, check=True)
+            (seed_dir / "seed.iso").rename(seed)
+    return instance
 
 
 def prepare_machine():
-    if not IDENTITY.exists():
-        IDENTITY.write_text(str(uuid.uuid4()))
-    instance = IDENTITY.read_text().strip()
-    if not KEY.exists():
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", NAME,
-                        "-f", KEY], check=True)
-    if not SEED.exists():
-        public_key = output(["ssh-keygen", "-y", "-P", "", "-f", KEY])
-        config = Template((VM / "user-data").read_text()).substitute(
-            public_key=public_key, instance_id=instance)
-        with tempfile.TemporaryDirectory(dir=STATE) as folder:
-            seed_dir = Path(folder)
-            (seed_dir / "user-data").write_text(config)
-            (seed_dir / "meta-data").write_text(f"instance-id: {instance}\nlocal-hostname: {NAME}\n")
-            subprocess.run([iso_writer(), "-quiet", "-o", "seed.iso", "-V", "cidata",
-                            "-J", "-R", "user-data", "meta-data"], cwd=folder, check=True)
-            (seed_dir / "seed.iso").rename(SEED)
+    instance = prepare_seed(STATE, NAME)
     create_disk()
     write_domain(STATE, NAME, instance)
 
 
-def ssh_command():
-    return ["ssh", "-F", "/dev/null", "-p", str(SSH_PORT), "-i", str(KEY),
+def ssh_command(host="127.0.0.1", port=SSH_PORT, state=STATE):
+    return ["ssh", "-F", "/dev/null", "-p", str(port), "-i", str(state / KEY.name),
             "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=10",
-            "-o", "StrictHostKeyChecking=accept-new", "-o", f'UserKnownHostsFile="{STATE}/known_hosts"',
-            "lab@127.0.0.1"]
+            "-o", "StrictHostKeyChecking=accept-new", "-o", f'UserKnownHostsFile="{state}/known_hosts"',
+            f"lab@{host}"]
 
 
-def wait_for_ssh():
-    expected = IDENTITY.read_text().strip()
+def wait_for_ssh(command=None, expected=None):
+    command = command or ssh_command()
+    expected = expected or IDENTITY.read_text().strip()
     deadline = time.monotonic() + 240
     print("Waiting for the guest identity over SSH...", flush=True)
     while time.monotonic() < deadline:
-        probe = subprocess.run(ssh_command() + ["cat /etc/homelab-v1"],
+        probe = subprocess.run(command + ["cat /etc/homelab-v1"],
                                capture_output=True, text=True)
         if probe.returncode == 0:
             if probe.stdout.strip() != expected:
@@ -201,7 +214,7 @@ def wait_for_ssh():
             return
         time.sleep(2)
     raise SystemExit(f"Guest did not become ready. {probe.stderr.strip()}\n"
-                     "Inspect with virsh -c qemu:///session console homelab-v1 and retry make up.")
+                     "Check the guest serial console in the selected libvirt profile.")
 
 
 def deploy():

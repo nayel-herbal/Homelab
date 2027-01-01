@@ -1,0 +1,7 @@
+<network>
+  <name>homelab-private</name>
+  <uuid>c0205be4-cc34-4372-9d76-2aea0fd20d40</uuid>
+  <bridge name="virbr-lab" zone="drop"/>
+  <dns enable="no"/>
+  <ip address="10.77.10.1" prefix="24"/>
+</network>

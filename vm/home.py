@@ -1,0 +1,195 @@
+"""Opt-in Fedora staging VM. Requires access to the system libvirt connection."""
+import argparse
+import fcntl
+import ipaddress
+import json
+import os
+from pathlib import Path
+from string import Template
+import subprocess
+import sys
+import tempfile
+import uuid
+import xml.etree.ElementTree as ET
+
+import lab
+
+NAME = "homelab-home"
+STATE = Path.home() / ".local/share/HomelabV1-Home"
+IMAGES = Path("/var/lib/libvirt/images")
+VIRSH = ["virsh", "-c", "qemu:///system"]
+READ = VIRSH + ["--readonly"]
+NETWORK_XML = lab.VM / "home-network.xml"
+NETWORK = ET.parse(NETWORK_XML).getroot()
+NET = NETWORK.findtext("name")
+BRIDGE = NETWORK.find("bridge").get("name")
+GUEST = ipaddress.ip_interface("10.77.10.10/24")
+MAC = "52:54:00:77:10:10"
+# No default route until the host forwarding policy is installed.
+CONFIG = f"""version: 2
+ethernets:
+  lab0:
+    match:
+      macaddress: "{MAC}"
+    set-name: lab0
+    dhcp4: false
+    addresses: [{GUEST}]
+"""
+
+
+def run(*args):
+    subprocess.run(args, check=True)
+
+
+def domain(instance):
+    folder = IMAGES / str(uuid.UUID(instance))
+    return Template((lab.VM / "home-domain.xml").read_text()).substitute(
+        name=NAME, instance_id=instance, disk=folder / "debian.qcow2",
+        seed=folder / "seed.iso", network=NET, mac=MAC)
+
+
+def validate():
+    run("virt-xml-validate", NETWORK_XML, "network")
+    with tempfile.TemporaryDirectory() as tmp:
+        xml = Path(tmp) / "domain.xml"
+        xml.write_text(domain(str(uuid.uuid4())))
+        run("virt-xml-validate", xml, "domain")
+    if STATE.resolve() == lab.STATE or STATE.is_symlink():
+        raise SystemExit("Unsafe home state path")
+    print(f"qemu:///system  {NET}  {BRIDGE}  {GUEST}  {NAME}", flush=True)
+
+
+def check_network(root):
+    ip = root.find("ip")
+    bridge = root.find("bridge")
+    if (root.findtext("uuid") != NETWORK.findtext("uuid")
+            or root.find("forward") is not None
+            or bridge is None or bridge.get("name") != BRIDGE or bridge.get("zone") != "drop"
+            or root.find("dns[@enable='no']") is None
+            or ip is None or ip.get("address") != NETWORK.find("ip").get("address")
+            or ip.get("prefix") != "24" or ip.find("dhcp") is not None):
+        raise SystemExit("Unexpected libvirt network. Refusing to reuse it.")
+
+
+def network(create=False):
+    names = lab.output(READ + ["net-list", "--all", "--name"]).splitlines()
+    routes = json.loads(lab.output(["ip", "-j", "-4", "route", "show", "table", "all"]))
+    for route in routes:
+        dst = route.get("dst", "default")
+        if dst != "default" and route.get("dev") != BRIDGE and GUEST.network.overlaps(
+                ipaddress.ip_network(dst, strict=False)):
+            raise SystemExit(f"Conflicting route: {dst}")
+    check_network(NETWORK)
+    if NET not in names:
+        if not create:
+            raise SystemExit("Run make home-network first.")
+        if Path("/sys/class/net", BRIDGE).exists():
+            raise SystemExit(f"{BRIDGE} already exists")
+        run("firewall-cmd", "--state")
+        run(*VIRSH, "net-define", NETWORK_XML, "--validate")
+    check_network(ET.fromstring(lab.output(READ + ["net-dumpxml", NET, "--inactive"])))
+    if create:
+        commands = []
+        if NET not in lab.output(READ + ["net-list", "--name"]).splitlines():
+            commands.append(f"net-start {NET}")
+        if NET not in lab.output(READ + ["net-list", "--all", "--autostart", "--name"]).splitlines():
+            commands.append(f"net-autostart {NET}")
+        if commands:
+            run(*VIRSH, "; ".join(commands))
+    if NET not in lab.output(READ + ["net-list", "--persistent", "--autostart", "--name"]).splitlines():
+        raise SystemExit("Expected an active persistent network with autostart")
+    check_network(ET.fromstring(lab.output(READ + ["net-dumpxml", NET])))
+    if lab.output(["firewall-cmd", "--get-zone-of-interface", BRIDGE]) != "drop":
+        raise SystemExit("Expected the drop zone on the private bridge")
+    if json.loads(lab.output(["ip", "-j", "route", "get", str(GUEST.ip)]))[0]["dev"] != BRIDGE:
+        raise SystemExit("Wrong route to the guest")
+    link = json.loads(lab.output(["ip", "-j", "-d", "addr", "show", "dev", BRIDGE]))[0]
+    addresses = [(a["local"], a["prefixlen"]) for a in link["addr_info"] if a["family"] == "inet"]
+    if (link["linkinfo"]["info_kind"] != "bridge" or "UP" not in link["flags"]
+            or addresses != [(NETWORK.find("ip").get("address"), GUEST.network.prefixlen)]):
+        raise SystemExit("Unexpected bridge type, state or address")
+    # Socket activation alone can defer network autostart until the first client.
+    boot_check = ["systemctl", "is-enabled", "--quiet", "virtnetworkd.service"]
+    if create and subprocess.run(boot_check).returncode:
+        run("pkexec", "/usr/bin/systemctl", "enable", "virtnetworkd.service")
+    run(*boot_check)
+    print("PASS  isolated bridge, address, host route, persistence and autostart")
+
+
+def start():
+    marker = STATE / "installed"
+    if not marker.exists():
+        instance = lab.prepare_seed(STATE, NAME, CONFIG)
+        folder = IMAGES / str(uuid.UUID(instance))
+        with tempfile.TemporaryDirectory(dir=STATE) as tmp:
+            disk = Path(tmp) / "debian.qcow2"
+            lab.create_disk(disk)
+            # A temporary directory pool lets libvirt manage ownership and SELinux.
+            # Never upload to a volume unless we just created it successfully.
+            pool = f"homelab-{instance}"
+            run(*VIRSH, "pool-create-as", pool, "dir", "--target", folder, "--build")
+            try:
+                for image in (disk, STATE / "seed.iso"):
+                    run(*VIRSH, "vol-create-as", pool, image.name, str(image.stat().st_size),
+                        "--format", "raw", "--allocation", "0")
+                    run(*VIRSH, "vol-upload", image.name, image, "--pool", pool)
+                marker.write_text(instance)
+            finally:
+                run(*VIRSH, "pool-destroy", pool)
+    instance = marker.read_text().strip()
+    if instance != (STATE / "instance-id").read_text().strip():
+        raise SystemExit("Inconsistent home VM identity")
+    xml = STATE / "domain.xml"
+    xml.write_text(domain(instance))
+    run(*VIRSH, "create", xml, "--validate")
+
+
+def manage(action):
+    if action != "stop":
+        network()
+    names = lab.output(READ + ["list", "--all", "--name"]).splitlines()
+    if NAME not in names:
+        if action == "stop":
+            return
+        if action != "up":
+            raise SystemExit("Run make home-up first.")
+        start()
+    instance = (STATE / "instance-id").read_text().strip()
+    if lab.output(READ + ["domuuid", NAME]) != instance:
+        raise SystemExit("Unrelated domain. Refusing to proceed.")
+    if action == "stop":
+        run(*VIRSH, "shutdown", instance)
+        return
+    ssh = lab.ssh_command(str(GUEST.ip), 22, STATE)
+    lab.wait_for_ssh(ssh, instance)
+    run(*ssh, "cloud-init status --wait && ip -4 -br addr && "
+        "test -z \"$(ip -4 route show default)\" && test -z \"$(ip -6 route show default)\"")
+    print("PASS  candidate SSH, identity, cloud-init and no default route")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=["plan", "network", "up", "check", "stop"])
+    action = parser.parse_args().action
+    validate()
+    if action == "plan":
+        return
+    if os.geteuid() == 0:
+        raise SystemExit("Run make as your normal user.")
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if STATE.stat().st_uid != os.getuid() or STATE.stat().st_mode & 0o077:
+        raise SystemExit("Home state must be private and owned by you.")
+    with (STATE / "home.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if action == "network":
+            network(create=True)
+        else:
+            manage(action)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))

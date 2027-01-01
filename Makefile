@@ -10,6 +10,12 @@ help:
 	@echo "make ssh       Open a guest shell"
 	@echo "make grafana   Open a guest shell with Grafana on 127.0.0.1:3001"
 	@echo "make stop      Request a clean guest shutdown"
+	@echo "make home-plan Validate the separate Fedora system profile (no changes)"
 
 doctor up deploy check vpn-test ssh grafana stop:
 	@python3 vm/lab.py $@
+
+# Explicit Fedora home profile. Keep the default targets unprivileged.
+.PHONY: home-plan home-network home-up home-check home-stop
+home-plan home-network home-up home-check home-stop:
+	@python3 vm/home.py $(@:home-%=%)

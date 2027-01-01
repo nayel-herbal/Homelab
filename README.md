@@ -323,7 +323,9 @@ QEMU initially refused to start because the network card occupied PCI slot 1, wh
 
 ## Next milestone at home
 
-The current WireGuard test runs entirely inside the Debian guest. The next milestone is a private libvirt network with a WireGuard gateway on the home Fedora host. A second device on an external network will test access with the tunnel connected and disconnected, followed by separate permission checks for HTTPS and SSH. The planned `ft_transcendence` password manager will be a later application deployment.
+See the [Fedora home staging profile](docs/home.md) for the isolated network and candidate VM.
+
+The current WireGuard test runs entirely inside the Debian guest. The next milestone is a WireGuard gateway on Fedora for the private libvirt network. A second device on an external network will test access with the tunnel connected and disconnected, followed by separate permission checks for HTTPS and SSH. The planned `ft_transcendence` password manager will be a later application deployment.
 
 ## Technical references
 
