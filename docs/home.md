@@ -231,3 +231,79 @@ Enroll a separate device before testing physical LAN access. Use its own
 key, route 10.77.20.1/32 and 10.77.10.10/32, and send only lab.home.arpa
 DNS queries to 10.77.20.1. Verify the public CA fingerprint out of band.
 Check Grafana with the tunnel on and off. Internet access remains disabled.
+
+## Restore drill on a clean host
+
+Run `make restore-test` as a regular user with KVM and the lab VM tools.
+It creates synthetic files and a closed SQLite database, archives them,
+downloads and verifies the pinned Debian image and boots a disposable
+QEMU guest. The guest uses restricted user networking with a temporary
+SSH port on loopback. Its disk, identity and SSH key are independent of
+the home and school guests.
+
+The guest checks the archive SHA-256 before extraction and verifies every
+path, file digest and permission mode. It checks SQLite integrity and returns
+the stored row for comparison with the original. The drill also requires
+rejection of a damaged archive and an existing destination. The temporary
+directory is removed after shutdown. For the file checks alone, run
+`python3 -B vm/restore_test.py --local`.
+
+This drill covers synthetic data only. It leaves live volumes, credentials,
+certificates and existing guests untouched. A production recovery procedure
+still needs consistent service snapshots and separate retention.
+
+## Monitoring backup and isolated recovery
+
+Run from Fedora while the home guest is healthy. Each backup needs explicit
+approval for a short Prometheus outage. Grafana stays up, but its queries
+and metric collection can pause. Do not deploy or edit configurations during
+the operation. Allow space for the TSDB copy under /var/tmp on Debian, and
+for the private archive and temporary VM on Fedora.
+
+```sh
+make home-backup ALLOW_PROMETHEUS_STOP=yes
+```
+
+The backup uses the verified home SSH identity and takes the project lock.
+It saves the exact Grafana and Prometheus executables, Grafana assets,
+deployed Compose files, provisioning, panel JSON and Prometheus settings.
+It uses the [SQLite online backup API](https://www.sqlite.org/backup.html)
+and runs an integrity check on the Grafana copy. The current profile has
+no external plugins. The command stops before the outage if plugins appear.
+
+The Prometheus admin API stays disabled. After a clean container stop,
+the command copies the [TSDB](https://prometheus.io/docs/prometheus/latest/storage/)
+including persisted blocks, head chunks and WAL. It attempts to restart the
+same container in a finally block before compression or transfer. It checks
+container identities, volume paths and source health. If the machine fails
+during the stop, check the home guest and start the existing Prometheus
+container if needed. Never delete or recreate its volume.
+
+Each completed directory under `~/.local/share/HomelabV1-Backups/`
+contains `runtime.tar`, `data.tar.gz` and `checksums.json`. Keep the
+directory private (0700, files 0600). The database can contain sensitive
+information. These are local, unencrypted archives. Do not commit them.
+The standalone admin password, CA and WireGuard keys are excluded. Copy
+to protected independent storage separately for disaster recovery.
+A failed run can leave a private `.prepare-*` directory. Only use completed
+timestamped directories. Checksums detect corruption, not malicious changes.
+
+Set `BACKUP` to the full directory printed by the successful backup.
+
+```sh
+make home-restore-test BACKUP="$BACKUP"
+```
+
+This verifies both archive hashes and restores into a fresh Debian VM with
+restricted QEMU networking. It starts the saved binaries on loopback,
+preserves the Prometheus service name locally and resets the Grafana admin
+password only inside the disposable copy. It compares all saved file hashes,
+SQLite integrity and dashboard UIDs before provisioning. It then checks
+the running Prometheus configuration, Grafana datasource, panel definitions
+and historical queries. Five metric families cover exporter health, CPU,
+memory, root filesystem and network. Labels, timestamps and sample values
+are compared at a fixed pre-backup instant over the preceding seven days
+of available data. Run promptly, since normal retention applies on restart.
+The command removes the VM on exit and never writes to the original volumes.
+This validates application data recovery. Production cutover, TLS, firewall
+and Docker redeployment remain separate operations.

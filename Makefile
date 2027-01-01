@@ -24,6 +24,9 @@ help:
 	@echo "make home-check    Verify the selected home network profile"
 	@echo "make home-wg-setup Configure Fedora WireGuard on the LAN (WG_PORT=41820)"
 	@echo "make home-wg-check Test the Fedora tunnel with a temporary local client"
+	@echo "make restore-test   Restore test data to a disposable, isolated Debian VM"
+	@echo "make home-backup    Back up Grafana and Prometheus (requires ALLOW_PROMETHEUS_STOP=yes)"
+	@echo "make home-restore-test BACKUP=...  Verify a private backup in an isolated VM"
 
 doctor up deploy check vpn-test ssh grafana stop:
 	@python3 vm/lab.py $@
@@ -40,3 +43,16 @@ home-wg-setup:
 
 home-wg-check:
 	@pkexec /usr/bin/bash "$(CURDIR)/vm/home-wg-check.sh" "$(HOME)/.local/share/HomelabV1-Home/pki/ca.crt"
+
+.PHONY: restore-test
+restore-test:
+	@python3 -B vm/restore_test.py
+
+.PHONY: home-backup home-restore-test
+home-backup:
+	@test "$(ALLOW_PROMETHEUS_STOP)" = yes || { echo "Prometheus stop not authorized."; exit 1; }
+	@python3 -B vm/monitoring_backup.py backup --allow-prometheus-stop
+
+home-restore-test:
+	@test -n "$(BACKUP)" || { echo "Specify BACKUP=/absolute/path/to/backup"; exit 1; }
+	@python3 -B vm/monitoring_backup.py restore "$(BACKUP)"
