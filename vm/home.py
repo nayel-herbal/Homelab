@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 from string import Template
+import shlex
+import socket
 import subprocess
 import sys
 import tempfile
@@ -13,6 +15,7 @@ import uuid
 import xml.etree.ElementTree as ET
 
 import lab
+import home_policy
 
 NAME = "homelab-home"
 STATE = Path.home() / ".local/share/HomelabV1-Home"
@@ -59,13 +62,19 @@ def validate():
     print(f"qemu:///system  {NET}  {BRIDGE}  {GUEST}  {NAME}", flush=True)
 
 
-def check_network(root):
+def check_network(root, filtered=False):
     ip = root.find("ip")
     bridge = root.find("bridge")
+    zone = home_policy.ZONE if filtered else "drop"
+    forward = root.find("forward")
+    if filtered:
+        if (forward is None or forward.get("mode") != "nat"
+                or forward.get("dev") != home_policy.UPLINK or root.find("dns[@enable='no']") is not None):
+            raise SystemExit("Expected filtered NAT on the home uplink")
+    elif forward is not None or root.find("dns[@enable='no']") is None:
+        raise SystemExit("Expected isolated network")
     if (root.findtext("uuid") != NETWORK.findtext("uuid")
-            or root.find("forward") is not None
-            or bridge is None or bridge.get("name") != BRIDGE or bridge.get("zone") != "drop"
-            or root.find("dns[@enable='no']") is None
+            or bridge is None or bridge.get("name") != BRIDGE or bridge.get("zone") != zone
             or ip is None or ip.get("address") != NETWORK.find("ip").get("address")
             or ip.get("prefix") != "24" or ip.find("dhcp") is not None):
         raise SystemExit("Unexpected libvirt network. Refusing to reuse it.")
@@ -87,7 +96,9 @@ def network(create=False):
             raise SystemExit(f"{BRIDGE} already exists")
         run("firewall-cmd", "--state")
         run(*VIRSH, "net-define", NETWORK_XML, "--validate")
-    check_network(ET.fromstring(lab.output(READ + ["net-dumpxml", NET, "--inactive"])))
+    saved = ET.fromstring(lab.output(READ + ["net-dumpxml", NET, "--inactive"]))
+    filtered = saved.find("bridge").get("zone") == home_policy.ZONE
+    check_network(saved, filtered)
     if create:
         commands = []
         if NET not in lab.output(READ + ["net-list", "--name"]).splitlines():
@@ -98,9 +109,9 @@ def network(create=False):
             run(*VIRSH, "; ".join(commands))
     if NET not in lab.output(READ + ["net-list", "--persistent", "--autostart", "--name"]).splitlines():
         raise SystemExit("Expected an active persistent network with autostart")
-    check_network(ET.fromstring(lab.output(READ + ["net-dumpxml", NET])))
-    if lab.output(["firewall-cmd", "--get-zone-of-interface", BRIDGE]) != "drop":
-        raise SystemExit("Expected the drop zone on the private bridge")
+    check_network(ET.fromstring(lab.output(READ + ["net-dumpxml", NET])), filtered)
+    if lab.output(["firewall-cmd", "--get-zone-of-interface", BRIDGE]) != saved.find("bridge").get("zone"):
+        raise SystemExit("Wrong firewall zone on the private bridge")
     if json.loads(lab.output(["ip", "-j", "route", "get", str(GUEST.ip)]))[0]["dev"] != BRIDGE:
         raise SystemExit("Wrong route to the guest")
     link = json.loads(lab.output(["ip", "-j", "-d", "addr", "show", "dev", BRIDGE]))[0]
@@ -113,7 +124,13 @@ def network(create=False):
     if create and subprocess.run(boot_check).returncode:
         run("pkexec", "/usr/bin/systemctl", "enable", "virtnetworkd.service")
     run(*boot_check)
-    print("PASS  isolated bridge, address, host route, persistence and autostart")
+    if filtered:
+        active = lab.output(["firewall-cmd", "--get-active-policies"]).split()
+        for name in home_policy.files():
+            if name.startswith("policies/") and Path(name).stem not in active:
+                raise SystemExit(f"Inactive firewall policy: {name}")
+    print("PASS  bridge, address, host route, persistence and autostart")
+    return filtered
 
 
 def start():
@@ -146,7 +163,7 @@ def start():
 
 def manage(action):
     if action != "stop":
-        network()
+        filtered = network()
     names = lab.output(READ + ["list", "--all", "--name"]).splitlines()
     if NAME not in names:
         if action == "stop":
@@ -162,14 +179,68 @@ def manage(action):
         return
     ssh = lab.ssh_command(str(GUEST.ip), 22, STATE)
     lab.wait_for_ssh(ssh, instance)
-    run(*ssh, "cloud-init status --wait && ip -4 -br addr && "
-        "test -z \"$(ip -4 route show default)\" && test -z \"$(ip -6 route show default)\"")
-    print("PASS  candidate SSH, identity, cloud-init and no default route")
+    run(*ssh, "cloud-init status --wait && ip -4 -br addr && test -z \"$(ip -6 route show default)\"")
+    if not filtered:
+        run(*ssh, 'test -z "$(ip -4 route show default)"')
+        print("PASS  isolated candidate, no default route")
+        return
+    if action == "up":
+        run(*ssh, "sudo ip route replace default via 10.77.10.1 dev lab0 && "
+            "sudo resolvectl dns lab0 10.77.10.1 && sudo resolvectl domain lab0 '~.'")
+    run(*ssh, "ip route show default | grep -q '^default via 10.77.10.1 dev lab0'")
+    check_inbound(ssh)
+    with socket.socket() as listener:
+        listener.bind(("10.77.10.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        with (lab.VM / "check_flows.py").open() as checks:
+            subprocess.run(ssh + [f"python3 - {port}"], stdin=checks, check=True, timeout=50)
+
+
+def check_inbound(ssh):
+    # Test against an actual listening socket. Closing SSH stdin releases it.
+    code = ("import socket, sys; sock = socket.socket(); "
+            f"sock.bind(('{GUEST.ip}', 0)); sock.listen(); "
+            "print(sock.getsockname()[1], flush=True); sys.stdin.read()")
+    with subprocess.Popen(ssh + ["timeout 12 python3 -c " + shlex.quote(code)],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+        port = int(proc.stdout.readline())
+        try:
+            with socket.create_connection((str(GUEST.ip), port), timeout=3):
+                raise SystemExit(f"Unexpected Fedora access to Debian port {port}")
+        except TimeoutError:
+            print("PASS  dropped Fedora connection to non-SSH listener")
+        proc.stdin.close()
+        if proc.wait(timeout=12):
+            raise SystemExit("Debian listener exited unexpectedly")
+
+
+def change_policy(action):
+    instance = str(uuid.UUID((STATE / "instance-id").read_text().strip()))
+    helper = ["pkexec", "/usr/bin/python3", "-I", str(lab.VM / "home_policy.py")]
+    active = ET.fromstring(lab.output(READ + ["net-dumpxml", NET]))
+    filtered = active.find("bridge").get("zone") == home_policy.ZONE
+    if filtered == (action == "filter"):
+        manage("up")
+        return
+    if action == "filter":
+        manage("check")
+    run(*helper, action, instance)
+    try:
+        manage("up")
+        run("curl", "--noproxy", "*", "-4fsSI", "--max-time", "10",
+            "-o", "/dev/null", "https://deb.debian.org/debian/")
+    except (Exception, SystemExit, KeyboardInterrupt):
+        if action == "filter":
+            print("Validation failed. Restoring isolated network.", flush=True)
+            run(*helper, "isolate", instance)
+            manage("up")
+        raise
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["plan", "network", "up", "check", "stop"])
+    parser.add_argument("action", choices=["plan", "network", "up", "check", "stop", "filter", "isolate"])
     action = parser.parse_args().action
     validate()
     if action == "plan":
@@ -183,6 +254,8 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX)
         if action == "network":
             network(create=True)
+        elif action in ("filter", "isolate"):
+            change_policy(action)
         else:
             manage(action)
 

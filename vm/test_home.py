@@ -2,10 +2,12 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 import uuid
 import xml.etree.ElementTree as ET
 
 import home
+import home_policy
 import lab
 
 
@@ -36,6 +38,41 @@ class Profiles(unittest.TestCase):
         root.find("uuid").text = str(uuid.uuid4())
         with self.assertRaises(SystemExit):
             home.check_network(root)
+
+    def test_network_modes(self):
+        for filtered in (True, False):
+            root = ET.fromstring(home_policy.network_xml(filtered))
+            home.check_network(root, filtered)
+            with self.assertRaises(SystemExit):
+                home.check_network(root, not filtered)
+
+    def test_lab_policies(self):
+        pairs = set()
+        for path, data in home_policy.files().items():
+            root = ET.fromstring(data)
+            self.assertEqual(root.get("target"), "DROP")
+            if root.tag == "policy":
+                pair = tuple(root.find(tag).get("name") for tag in ("ingress-zone", "egress-zone"))
+                self.assertIn("hlab", pair)
+                pairs.add(pair)
+                if pair == ("ANY", "hlab"):
+                    self.assertIsNone(root.find(".//accept"))
+                if pair == ("hlab", "FedoraWorkstation"):
+                    self.assertEqual(root.find(".//port").get("port"), "443")
+                    self.assertIn("192.168.0.0/16", home_policy.EXCLUDE)
+        self.assertEqual(len(pairs), 4)
+
+    def test_failed_checks_restore_isolation(self):
+        original = home_policy.network_xml(False)
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "instance-id").write_text(str(uuid.uuid4()))
+            with (mock.patch.object(home, "STATE", Path(tmp)),
+                  mock.patch.object(lab, "output", return_value=original),
+                  mock.patch.object(home, "run") as run,
+                  mock.patch.object(home, "manage", side_effect=[None, SystemExit(1), None])):
+                with self.assertRaises(SystemExit):
+                    home.change_policy("filter")
+                self.assertEqual([call.args[-2] for call in run.call_args_list], ["filter", "isolate"])
 
     def test_cloud_init(self):
         with tempfile.TemporaryDirectory() as tmp:

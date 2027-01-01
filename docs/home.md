@@ -31,3 +31,49 @@ copy before retrying. Never point either profile at the other profile's disk.
 This phase prepares an independent rebuild. It copies no application data.
 Keep the session VM until filtered egress, provisioning, service tests and
 any required data restoration have been validated separately.
+
+## Filtered provisioning network
+
+Start from the isolated guest above. Run `make home-filter` to change the home
+profile. The transition gracefully stops only `homelab-home`, loads the lab
+zone and policies with a normal firewalld reload, switches the private bridge
+to libvirt NAT over `enp5s0`, then starts and checks the guest. Polkit can
+request authentication for the transition and guest startup. The profile
+expects FedoraWorkstation on that uplink and IPv4 forwarding already enabled.
+Before reloading, the helper compares active and permanent zone and policy
+rules, excluding dynamic interface assignments. Preserve any other temporary
+firewalld changes before switching modes.
+
+The `hlab` zone and its four policies drop new traffic by default. Established
+replies remain allowed. The following exceptions are specific to this stage.
+
+| Origin | Destination | Protocol |
+| --- | --- | --- |
+| Fedora 10.77.10.1 | Debian 10.77.10.10 | SSH TCP 22 |
+| Debian 10.77.10.10 | libvirt DNS 10.77.10.1 | UDP and TCP 53 |
+| Debian 10.77.10.10 | Public IPv4 via enp5s0 | TCP 443 |
+
+The HTTPS rule filters addresses and ports. It allows public destinations
+beyond Debian mirrors. It does not inspect TLS or block DNS over HTTPS.
+The special-use exclusions cover the home LAN, other private networks and
+shared IPv4 space. There is no guest IPv6 default route. The DNS forwarder
+does not yet define the lab's own names. There is no inbound port forwarding.
+
+The network and firewall configuration persist. The guest route and DNS
+settings are applied at runtime by `make home-up` after the firewall checks.
+Use that command again after a guest reboot. The guest starts manually after
+a Fedora reboot. Run `make home-check` to repeat the checks without changing
+the profile. Tests use a real HTTPS connection, DNS queries and temporary
+listeners on both ends. The LAN test assumes a gateway at 192.168.1.254.
+A timeout alone cannot establish which device dropped a packet.
+
+### Return to isolation
+
+Run `make home-isolate` to restart the candidate on the original network
+without forwarding, DNS or a default route. The helper removes only matching
+lab policy files. Keep the same checkout during rollback. The disk, keys and
+session VM are retained. Run `make home-check` and `make check` afterwards.
+On failed validation during the initial switch, the controller attempts the
+same rollback and can prompt for authentication. If interrupted after the
+guest stops, inspect `virsh -r -c qemu:///system net-info homelab-private`
+and use `make home-network` then `make home-up` to resume the saved profile.
