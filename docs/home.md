@@ -77,3 +77,15 @@ On failed validation during the initial switch, the controller attempts the
 same rollback and can prompt for authentication. If interrupted after the
 guest stops, inspect `virsh -r -c qemu:///system net-info homelab-private`
 and use `make home-network` then `make home-up` to resume the saved profile.
+
+## Provision the home guest
+
+Run `make home-deploy` with the filtered guest running. The command checks
+the network, verifies the guest identity and runs the same Ansible playbook as
+the session profile over SSH to 10.77.10.10. The Debian image uses HTTPS for
+both APT mirrors. Keep outbound HTTP blocked. The playbook tests Nginx and
+Grafana inside Debian. Fedora repeats the flow checks after provisioning.
+
+Run `make home-deploy` again to verify idempotence. Expect `changed=0`,
+`unreachable=0` and `failed=0` on an immediate second run. The separate
+`make deploy` command still targets only the school VM.

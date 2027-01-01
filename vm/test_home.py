@@ -74,6 +74,23 @@ class Profiles(unittest.TestCase):
                     home.change_policy("filter")
                 self.assertEqual([call.args[-2] for call in run.call_args_list], ["filter", "isolate"])
 
+    def test_isolated_guest_cannot_deploy(self):
+        with mock.patch.object(home, "network", return_value=False), mock.patch.object(lab, "deploy") as deploy:
+            with self.assertRaisesRegex(SystemExit, "home-filter"):
+                home.manage("deploy")
+            deploy.assert_not_called()
+
+    def test_home_deploy_uses_only_candidate_ssh(self):
+        ssh = lab.ssh_command(str(home.GUEST.ip), 22, home.STATE)
+        instance = str(uuid.uuid4())
+        with (mock.patch.object(lab, "wait_for_ssh") as wait,
+              mock.patch.object(lab, "ssh_command", side_effect=AssertionError("session SSH")),
+              mock.patch.object(lab.subprocess, "check_output", return_value=b"archive"),
+              mock.patch.object(lab.subprocess, "run") as run):
+            lab.deploy(ssh, instance)
+            wait.assert_called_once_with(ssh, instance)
+            self.assertEqual(run.call_args.args[0][:-1], ssh)
+
     def test_cloud_init(self):
         with tempfile.TemporaryDirectory() as tmp:
             instances = set()

@@ -217,8 +217,9 @@ def wait_for_ssh(command=None, expected=None):
                      "Check the guest serial console in the selected libvirt profile.")
 
 
-def deploy():
-    wait_for_ssh()
+def deploy(ssh=None, expected=None):
+    ssh = ssh or ssh_command()
+    wait_for_ssh(ssh, expected)
     print("Running Ansible inside Debian...", flush=True)
     files = ("site.yml", "nginx.site", "compose.yaml", "prometheus/prometheus.yml",
              "check_metrics.py", "check_prometheus.py", "check_grafana.py",
@@ -236,7 +237,7 @@ def deploy():
     fi
     sudo ansible-playbook -i localhost, -c local "$work/site.yml"
     """
-    subprocess.run(ssh_command() + [command], input=payload, check=True)
+    subprocess.run(ssh + [command], input=payload, check=True)
 
 
 def check():

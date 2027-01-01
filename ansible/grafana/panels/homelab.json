@@ -312,7 +312,7 @@
         {
           "refId": "A",
           "datasource": {"type": "prometheus", "uid": "homelab-prom"},
-          "expr": "rate(node_network_receive_bytes_total{job=\"node-exporter\",instance=\"127.0.0.1:9100\",device=~\"en.*|eth.*\"}[5m])",
+          "expr": "rate(node_network_receive_bytes_total{job=\"node-exporter\",instance=\"127.0.0.1:9100\",device=~\"en.*|eth.*|lab0\"}[5m])",
           "legendFormat": "RX · {{device}}",
           "instant": false,
           "range": true
@@ -320,7 +320,7 @@
         {
           "refId": "B",
           "datasource": {"type": "prometheus", "uid": "homelab-prom"},
-          "expr": "rate(node_network_transmit_bytes_total{job=\"node-exporter\",instance=\"127.0.0.1:9100\",device=~\"en.*|eth.*\"}[5m])",
+          "expr": "rate(node_network_transmit_bytes_total{job=\"node-exporter\",instance=\"127.0.0.1:9100\",device=~\"en.*|eth.*|lab0\"}[5m])",
           "legendFormat": "TX · {{device}}",
           "instant": false,
           "range": true

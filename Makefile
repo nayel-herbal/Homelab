@@ -11,6 +11,7 @@ help:
 	@echo "make grafana   Open a guest shell with Grafana on 127.0.0.1:3001"
 	@echo "make stop      Request a clean guest shutdown"
 	@echo "make home-plan Validate the separate Fedora system profile (no changes)"
+	@echo "make home-deploy   Test filtering, deploy Ansible in the home VM and retest"
 	@echo "make home-filter   Enable filtered egress and test the home guest"
 	@echo "make home-isolate  Restore the isolated home network"
 	@echo "make home-check    Verify the selected home network profile"
@@ -19,6 +20,6 @@ doctor up deploy check vpn-test ssh grafana stop:
 	@python3 vm/lab.py $@
 
 # Explicit Fedora home profile. Keep the default targets unprivileged.
-.PHONY: home-plan home-network home-up home-check home-stop home-filter home-isolate
-home-plan home-network home-up home-check home-stop home-filter home-isolate:
+.PHONY: home-plan home-network home-up home-check home-stop home-filter home-isolate home-deploy
+home-plan home-network home-up home-check home-stop home-filter home-isolate home-deploy:
 	@python3 vm/home.py $(@:home-%=%)

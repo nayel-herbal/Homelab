@@ -164,6 +164,8 @@ def start():
 def manage(action):
     if action != "stop":
         filtered = network()
+        if action == "deploy" and not filtered:
+            raise SystemExit("Run make home-filter before deployment.")
     names = lab.output(READ + ["list", "--all", "--name"]).splitlines()
     if NAME not in names:
         if action == "stop":
@@ -188,6 +190,14 @@ def manage(action):
         run(*ssh, "sudo ip route replace default via 10.77.10.1 dev lab0 && "
             "sudo resolvectl dns lab0 10.77.10.1 && sudo resolvectl domain lab0 '~.'")
     run(*ssh, "ip route show default | grep -q '^default via 10.77.10.1 dev lab0'")
+    check_flows(ssh)
+    if action == "deploy":
+        lab.deploy(ssh, instance)
+        network()
+        check_flows(ssh)
+
+
+def check_flows(ssh):
     check_inbound(ssh)
     with socket.socket() as listener:
         listener.bind(("10.77.10.1", 0))
@@ -240,7 +250,7 @@ def change_policy(action):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["plan", "network", "up", "check", "stop", "filter", "isolate"])
+    parser.add_argument("action", choices=["plan", "network", "up", "check", "stop", "filter", "isolate", "deploy"])
     action = parser.parse_args().action
     validate()
     if action == "plan":
