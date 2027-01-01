@@ -5,6 +5,9 @@
   gather_facts: false
   vars:
     ansible_python_interpreter: /usr/bin/python3
+    segmented: "{{ home_https | default(false) | bool }}"
+    grafana_backend: "{{ '10.77.30.2' if segmented else '127.0.0.1' }}"
+    check_args: "{{ '--segmented' if segmented else '' }}"
   tasks:
     - name: Check that cloud-init marked this machine as a lab guest
       ansible.builtin.stat:
@@ -45,7 +48,7 @@
       changed_when: false
 
     - name: Install the lab HTTP site
-      ansible.builtin.copy:
+      ansible.builtin.template:
         src: nginx.site
         dest: /etc/nginx/sites-available/homelab
         mode: '0644'
@@ -119,16 +122,8 @@
         - /opt/homelab-monitoring/grafana/dashboards
         - /opt/homelab-monitoring/grafana/panels
 
-    - name: Set the external URL and require secure Grafana cookies on the home guest
-      ansible.builtin.copy:
-        dest: /opt/homelab-monitoring/compose.override.yaml
-        mode: '0644'
-        content: |
-          services:
-            grafana:
-              environment:
-                GF_SERVER_ROOT_URL: "https://grafana.lab.home.arpa/"
-                GF_SECURITY_COOKIE_SECURE: "true"
+    - name: Prepare isolated home monitoring networks and firewall
+      ansible.builtin.include_tasks: segmentation.yml
       when: home_https | default(false) | bool
 
     - name: Validate the Compose file before installing it
@@ -148,7 +143,7 @@
       changed_when: false
 
     - name: Validate the Prometheus configuration before installing it
-      ansible.builtin.copy:
+      ansible.builtin.template:
         src: prometheus/prometheus.yml
         dest: /opt/homelab-monitoring/prometheus/prometheus.yml
         owner: root
@@ -188,7 +183,7 @@
       changed_when: "'Running containers changed' in monitoring_up.stdout_lines"
 
     - name: Compare live Node Exporter metrics with Debian
-      ansible.builtin.command: /usr/bin/python3 /opt/homelab-monitoring/check_metrics.py
+      ansible.builtin.command: /usr/bin/python3 /opt/homelab-monitoring/check_metrics.py {{ check_args }}
       register: metrics
       changed_when: false
       retries: 5
@@ -200,7 +195,7 @@
         msg: "{{ metrics.stdout }}"
 
     - name: Wait for Prometheus to collect the Debian guest metrics
-      ansible.builtin.command: /usr/bin/python3 /opt/homelab-monitoring/check_prometheus.py
+      ansible.builtin.command: /usr/bin/python3 /opt/homelab-monitoring/check_prometheus.py {{ check_args }}
       register: collected
       changed_when: false
       retries: 20
@@ -230,6 +225,13 @@
         mode: '0440'
       no_log: true
 
+    - name: Configure the Grafana connection to Prometheus
+      ansible.builtin.template:
+        src: grafana/datasources/prometheus.yaml
+        dest: /opt/homelab-monitoring/grafana/datasources/prometheus.yaml
+        mode: '0644'
+      register: grafana_source
+
     - name: Install Grafana provisioning files and dashboard
       ansible.builtin.copy:
         src: "grafana/{{ item }}"
@@ -238,7 +240,6 @@
         group: root
         mode: '0644'
       loop:
-        - datasources/prometheus.yaml
         - dashboards/provider.yaml
         - panels/homelab.json
       register: grafana_files
@@ -247,7 +248,7 @@
       ansible.builtin.shell: |
         set -eu
         before=$(docker compose ps --quiet --status running grafana)
-        docker compose up --detach --wait --wait-timeout 60 {{ '--force-recreate' if grafana_files.changed else '' }} grafana
+        docker compose up --detach --wait --wait-timeout 60 {{ '--force-recreate' if grafana_files.changed or grafana_source.changed else '' }} grafana
         after=$(docker compose ps --quiet --status running grafana)
         test -n "$after"
         if [ "$before" != "$after" ]; then
@@ -259,7 +260,7 @@
       changed_when: "'Grafana container changed' in grafana_up.stdout_lines"
 
     - name: Check Grafana login, dashboard and data through its Prometheus connection
-      ansible.builtin.command: /usr/bin/python3 /opt/homelab-monitoring/check_grafana.py
+      ansible.builtin.command: /usr/bin/python3 /opt/homelab-monitoring/check_grafana.py {{ check_args }}
       register: grafana
       changed_when: false
       retries: 30
@@ -288,6 +289,17 @@
         - /grafana/
         - /grafana/login
         - /grafana/api/health
+
+    - name: Test allowed and forbidden monitoring traffic
+      ansible.builtin.command: /usr/bin/python3 /opt/homelab-monitoring/check_networks.py
+      changed_when: false
+      register: flow_tests
+      when: segmented
+
+    - name: Report monitoring isolation
+      ansible.builtin.debug:
+        msg: "{{ flow_tests.stdout_lines }}"
+      when: segmented
 
   handlers:
     - name: Reload Nginx

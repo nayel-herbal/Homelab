@@ -196,7 +196,7 @@ def start():
 def manage(action):
     if action != "stop":
         filtered = network()
-        if action in ("deploy", "grafana", "https-check") and not filtered:
+        if action in ("deploy", "grafana", "https-check", "docker-check") and not filtered:
             raise SystemExit("Run make home-filter before deployment.")
     names = lab.output(READ + ["list", "--all", "--name"]).splitlines()
     if NAME not in names:
@@ -215,6 +215,9 @@ def manage(action):
     lab.wait_for_ssh(ssh, instance)
     if action == "ssh":
         return ssh
+    if action == "docker-check":
+        run(*ssh, "sudo /usr/bin/python3 /opt/homelab-monitoring/check_networks.py")
+        return
     run(*ssh, "cloud-init status --wait && ip -4 -br addr && test -z \"$(ip -6 route show default)\"")
     if not filtered:
         run(*ssh, 'test -z "$(ip -4 route show default)"')
@@ -340,7 +343,7 @@ def test_dns_isolation():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["plan", "network", "up", "check", "stop", "filter", "isolate", "deploy", "dns", "dns-off", "dns-test", "grafana", "https-check", "ssh"])
+    parser.add_argument("action", choices=["plan", "network", "up", "check", "stop", "filter", "isolate", "deploy", "dns", "dns-off", "dns-test", "grafana", "https-check", "ssh", "docker-check"])
     action = parser.parse_args().action
     validate()
     if action == "plan":

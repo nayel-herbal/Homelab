@@ -1,0 +1,11 @@
+[Unit]
+Description=Restrict monitoring traffic before Docker starts
+Before=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/homelab-monitoring-filter
+RemainAfterExit=yes
+
+[Install]
+RequiredBy=docker.service

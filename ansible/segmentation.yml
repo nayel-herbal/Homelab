@@ -1,0 +1,62 @@
+---
+- name: Verify the expected Nginx worker identity
+  ansible.builtin.command: id -u www-data
+  changed_when: false
+  register: worker_uid
+  failed_when: worker_uid.stdout != '33'
+
+- name: Validate the home Compose model with both files
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - -f
+      - "{{ playbook_dir }}/compose.yaml"
+      - -f
+      - "{{ playbook_dir }}/compose.home.yaml"
+      - config
+      - --quiet
+  changed_when: false
+
+- name: Create an empty directory on the guest root filesystem for statfs
+  ansible.builtin.file:
+    path: /var/lib/homelab-rootfs
+    state: directory
+    mode: '0755'
+
+- name: Install scoped monitoring firewall
+  ansible.builtin.copy:
+    src: monitoring_filter.py
+    dest: /usr/local/sbin/homelab-monitoring-filter
+    mode: '0755'
+
+- name: Install the boot dependency for Docker
+  ansible.builtin.copy:
+    src: monitoring-filter.service
+    dest: /etc/systemd/system/homelab-monitoring-filter.service
+    mode: '0644'
+  register: filter_unit
+
+- name: Require monitoring firewall before Docker starts
+  ansible.builtin.systemd_service:
+    name: homelab-monitoring-filter
+    daemon_reload: "{{ filter_unit.changed }}"
+    enabled: true
+    state: started
+
+- name: Reconcile monitoring chains without flushing Docker or host policy
+  ansible.builtin.command: /usr/local/sbin/homelab-monitoring-filter
+  register: filter_update
+  changed_when: "'Updated' in filter_update.stdout"
+
+- name: Install home networks and container restrictions
+  ansible.builtin.copy:
+    src: compose.home.yaml
+    dest: /opt/homelab-monitoring/compose.override.yaml
+    mode: '0644'
+
+- name: Install monitoring network checks
+  ansible.builtin.copy:
+    src: check_networks.py
+    dest: /opt/homelab-monitoring/check_networks.py
+    mode: '0644'

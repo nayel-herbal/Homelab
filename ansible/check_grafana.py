@@ -13,9 +13,9 @@ PASSWORD = Path("/etc/homelab-monitoring/grafana-admin")
 DASHBOARD = Path(__file__).parent / "grafana/panels/homelab.json"
 
 
-def request(path, headers=None, payload=None):
-    """Use only the guest loopback socket. Never forward credentials on redirects."""
-    conn = http.client.HTTPConnection("127.0.0.1", 3000, timeout=8)
+def request(address, path, headers=None, payload=None):
+    """Use the verified listener and never forward credentials on redirects."""
+    conn = http.client.HTTPConnection(address, 3000, timeout=8)
     try:
         body = json.dumps(payload) if payload else None
         conn.request("POST" if body else "GET", path, body, headers or {})
@@ -34,13 +34,13 @@ def expressions(dashboard):
 
 
 def main():
-    check_listener(3000)
-    if request("/api/health").get("database") != "ok":
+    address = check_listener(3000)
+    if request(address, "/api/health").get("database") != "ok":
         raise SystemExit("Grafana database is not ready")
     token = base64.b64encode(b"admin:" + PASSWORD.read_bytes().strip()).decode()
     headers = {"Authorization": f"Basic {token}", "Content-Type": "application/json"}
     expected = json.loads(DASHBOARD.read_text())
-    actual = request("/api/dashboards/uid/" + expected["uid"], headers)["dashboard"]
+    actual = request(address, "/api/dashboards/uid/" + expected["uid"], headers)["dashboard"]
     targets = expressions(actual)
     if not targets or targets != expressions(expected):
         raise SystemExit("Grafana has not loaded the current dashboard queries")
@@ -52,7 +52,7 @@ def main():
         queries.append({"refId": f"Q{i}", "expr": expr, "instant": True, "range": False,
                         "datasource": {"type": "prometheus", "uid": uid}})
     now = int(time.time() * 1000)
-    result = request("/api/ds/query", headers, {
+    result = request(address, "/api/ds/query", headers, {
         "from": str(now - 300000), "to": str(now), "queries": queries,
     })["results"]
     for query, (title, _, expr) in zip(queries, targets.values()):
@@ -64,7 +64,7 @@ def main():
             raise SystemExit(f"No valid data for {title} yet. Check Prometheus scrapes.")
         if expr.startswith("up{") and values != [1]:
             raise SystemExit("Grafana reports Node Exporter down")
-    print(f"PASS  Grafana  127.0.0.1:3000  {expected['uid']}  "
+    print(f"PASS  Grafana  {address}:3000  {expected['uid']}  "
           f"{len(actual['panels'])} panels  {len(queries)} queries  up=1")
 
 

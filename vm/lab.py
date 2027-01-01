@@ -227,7 +227,9 @@ def deploy(ssh=None, expected=None, pki=None):
              "grafana/panels/homelab.json")
     archive = ["tar", "-C", PROJECT / "ansible", "-cf", "-", *files]
     if pki:
-        archive.extend(["grafana-https.site", "check_https.py", "-C", pki, "ca.crt", "grafana.crt"])
+        archive.extend(["grafana-https.site", "check_https.py", "segmentation.yml",
+                        "compose.home.yaml", "monitoring_filter.py", "monitoring-filter.service",
+                        "check_networks.py", "-C", pki, "ca.crt", "grafana.crt"])
     payload = subprocess.check_output(archive)
     command = """set -eu
     cloud-init status --wait

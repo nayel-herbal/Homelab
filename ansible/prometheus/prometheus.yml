@@ -11,4 +11,11 @@ storage:
 scrape_configs:
   - job_name: node-exporter
     static_configs:
+{% if segmented %}
+      - targets: ["node-exporter:9100"]
+        # Keep the existing dashboard selectors and historical series continuous.
+        labels:
+          instance: "127.0.0.1:9100"
+{% else %}
       - targets: ["127.0.0.1:9100"]
+{% endif %}

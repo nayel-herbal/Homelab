@@ -1,0 +1,74 @@
+# Home only. Merge with compose.yaml using Docker Compose >= 2.24.4.
+services:
+  grafana:
+    network_mode: !reset null
+    networks:
+      query:
+        ipv4_address: 10.77.30.2
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    environment:
+      GF_SERVER_HTTP_ADDR: "10.77.30.2"
+      GF_SERVER_ROOT_URL: "https://grafana.lab.home.arpa/"
+      GF_SECURITY_COOKIE_SECURE: "true"
+
+  prometheus:
+    network_mode: !reset null
+    networks:
+      query:
+        ipv4_address: 10.77.30.3
+      scrape:
+        ipv4_address: 10.77.31.2
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --config.auto-reload
+      - --config.auto-reload-interval=5s
+      - --storage.tsdb.path=/prometheus
+      - --web.listen-address=10.77.30.3:9090
+
+  node-exporter:
+    network_mode: !reset null
+    pid: !reset null
+    uts: !reset null
+    hostname: homelab-home
+    networks:
+      scrape:
+        ipv4_address: 10.77.31.3
+    volumes: !override
+      # An empty directory on the same filesystem suffices for statfs("/").
+      - /var/lib/homelab-rootfs:/host:ro
+      - /proc/1/mountinfo:/hostproc/1/mountinfo:ro
+      - /proc/1/net:/hostproc/net:ro
+      - /proc/stat:/hostproc/stat:ro
+      - /proc/meminfo:/hostproc/meminfo:ro
+    command:
+      - --web.listen-address=10.77.31.3:9100
+      - --path.rootfs=/host
+      - --path.procfs=/hostproc
+      - --collector.disable-defaults
+      - --collector.uname
+      - --collector.stat
+      - --collector.cpu
+      - --collector.meminfo
+      - --collector.filesystem
+      - --collector.netdev
+      - --no-collector.netdev.netlink
+
+networks:
+  query:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: hl-query
+      com.docker.network.bridge.enable_icc: "false"
+    ipam:
+      config:
+        - subnet: 10.77.30.0/29
+  scrape:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: hl-scrape
+      com.docker.network.bridge.enable_icc: "false"
+    ipam:
+      config:
+        - subnet: 10.77.31.0/29

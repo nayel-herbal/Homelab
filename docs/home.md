@@ -90,6 +90,35 @@ Run `make home-deploy` again to verify idempotence. Expect `changed=0`,
 `unreachable=0` and `failed=0` on an immediate second run. The separate
 `make deploy` command still targets only the school VM.
 
+## Docker monitoring isolation
+
+The home playbook installs `compose.home.yaml` as a Compose override
+(Compose 2.24.4 or newer). Two internal bridges have no default route
+and publish no ports. Debian allows these TCP connections and their replies.
+
+| Bridge | Initiator | Destination |
+| --- | --- | --- |
+| hl-query (10.77.30.0/29) | Nginx workers (www-data) | Grafana 10.77.30.2:3000 |
+| hl-query | Grafana 10.77.30.2 | Prometheus 10.77.30.3:9090 |
+| hl-scrape (10.77.31.0/29) | Prometheus 10.77.31.2 | Node Exporter 10.77.31.3:9100 |
+
+Docker requires `homelab-monitoring-filter.service` to run first. It filters
+guest traffic in INPUT and OUTPUT and forwarded traffic in DOCKER-USER
+for IPv4 and FORWARD for IPv6. Node Exporter uses private network, PID and
+UTS namespaces with selected read-only mounts for guest metrics. Prometheus
+scrapes `node-exporter:9100` and preserves the historical dashboard label
+`instance="127.0.0.1:9100"`.
+
+Once Docker and all three services are ready, run `make home-docker-check`.
+It checks the rules, all three connections, 21 denied connections, the
+absence of default routes and blocked external DNS forwarding. Run
+`make home-https-check` to verify access through Nginx.
+
+For an immediate repeat deployment, compare full container IDs, volume
+creation times and mounts, the Grafana certificate fingerprint and the
+IPv4 and IPv6 rules before and after. Ignore packet counters and timestamps
+in the firewall dumps. Check certificate renewal separately when due.
+
 ## Private DNS
 
 Run `make home-dns` on a running, filtered home guest. The first activation
@@ -156,7 +185,7 @@ system trust and ordinary Firefox profiles untouched.
 
 Nginx listens on 10.77.10.10:443. Its address allowlist accepts guest-local
 connections from the SSH forward. The host firewall still denies direct
-connections to 443. The application stays on 127.0.0.1:3000 with anonymous
+connections to 443. Grafana listens on 10.77.30.2:3000 with anonymous
 access disabled and secure session cookies. The home Compose override leaves
 the school profile unchanged. HTTP still serves the two health routes.
 
